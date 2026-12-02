@@ -26,7 +26,7 @@ type GooglePart =
   | { functionCall: { name: string; args: Record<string, unknown> } }
   | { functionResponse: { name: string; response: Record<string, unknown> } };
 
-type GoogleRole = "user" | "model" | "function";
+type GoogleRole = "user" | "model";
 
 // Gemini exige que `functionResponse.response` sea un objeto — un tool que
 // devuelve un primitivo (string/number/bool) o un array se envuelve, nunca se
@@ -132,9 +132,13 @@ export function createGoogleClient(apiKey: string) {
         };
       }
       if (m.role === "tool" && m.toolResults?.length) {
-        // Los N resultados de un turno se agrupan en un solo Content role:"function".
+        // Los N resultados de un turno se agrupan en un solo Content role:"user".
+        // La API de Gemini dejó de aceptar role:"function" (dic-2026: 400 "Role
+        // 'function' is not supported. Please use a valid role: user, model") —
+        // las respuestas de herramientas van como partes functionResponse de un
+        // turno "user", igual que en el SDK nuevo (@google/genai).
         return {
-          role: "function" as GoogleRole,
+          role: "user" as GoogleRole,
           parts: m.toolResults.map((tr) => ({
             functionResponse: { name: tr.name, response: toFunctionResponsePayload(tr.result) },
           })),
@@ -161,16 +165,20 @@ export function createGoogleClient(apiKey: string) {
       ? [{ role: "user" as GoogleRole, parts: [{ text: "(inicio de la conversación)" }] }, ...priorHistory]
       : priorHistory;
 
-    const chat = model.startChat({
-      history: trimmedHistory,
+    // generateContent con el historial completo en vez de startChat()+sendMessage():
+    // el ChatSession del SDK (@google/generative-ai 0.24) re-etiqueta cualquier
+    // functionResponse con role:"function" y valida que un turno "user" no traiga
+    // functionResponse, así que no hay forma de mandar el rol que la API exige
+    // ahora. Sin el ChatSession el contenido va tal cual lo armamos aquí.
+    const lastMsg = history[history.length - 1];
+    const contents = [...trimmedHistory, lastMsg ?? { role: "user" as GoogleRole, parts: [{ text: "" }] }];
+    const result = await model.generateContent({
+      contents,
       generationConfig: {
         temperature: params.temperature ?? 0.7,
         maxOutputTokens: params.maxTokens ?? 1024,
       },
     });
-
-    const lastMsg = history[history.length - 1];
-    const result = await chat.sendMessage(lastMsg?.parts ?? [{ text: "" }]);
 
     const usage = result.response.usageMetadata
       ? {
