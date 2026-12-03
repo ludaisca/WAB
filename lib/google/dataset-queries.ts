@@ -22,6 +22,7 @@ export interface LeadScoresFilters {
   accountIds?: string[];
   scorerIds?: string[];
   labels?: string[];
+  tagIds?: string[];
   dateFrom?: string;
   dateTo?: string;
 }
@@ -106,7 +107,11 @@ export async function buildLeadScoreRows(
 
   const scores = await prisma.wALeadScore.findMany({
     where: {
-      chat: { accountId: { in: accountIds }, ...(visibility ? { AND: [visibility] } : {}) },
+      chat: {
+        accountId: { in: accountIds },
+        ...(visibility ? { AND: [visibility] } : {}),
+        ...(filters.tagIds?.length ? { chatTags: { some: { tagId: { in: filters.tagIds } } } } : {}),
+      },
       ...(filters.scorerIds?.length ? { scorerId: { in: filters.scorerIds } } : {}),
       ...(filters.labels?.length ? { label: { in: filters.labels } } : {}),
       ...(updatedAt ? { updatedAt } : {}),
@@ -123,6 +128,7 @@ export async function buildLeadScoreRows(
           account: { select: { id: true, name: true, origen: true, leadIdPrefix: true } },
           contact: { select: { realName: true, leadNumber: true } },
           publicShareToken: true,
+          chatTags: { select: { tag: { select: { name: true } } } },
         },
       },
     },
@@ -158,7 +164,7 @@ export async function buildLeadScoreRows(
   const lastInbound = await fetchLastInboundMessages(scores.map((s) => s.chat.id));
 
   return scores.map((s) => {
-    const { publicShareToken, contact, ...chatRest } = s.chat;
+    const { publicShareToken, contact, chatTags, ...chatRest } = s.chat;
     const token = tokens.get(s.chat.id);
     return {
       id: s.id,
@@ -175,6 +181,7 @@ export async function buildLeadScoreRows(
         contact: contact ? { ...contact, leadNumber: contact.leadNumber.toString() } : null,
         publicLink: token ? publicChatUrl(token) : "",
         lastInboundAt: lastInbound.get(s.chat.id)?.toISOString() ?? null,
+        tags: chatTags.map((ct) => ct.tag.name),
       },
     };
   });

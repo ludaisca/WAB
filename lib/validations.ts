@@ -289,6 +289,8 @@ const leadScoresFiltersSchema = z.object({
   accountIds: z.array(z.string().min(1)).min(1).optional(),
   scorerIds: z.array(z.string().min(1)).min(1).optional(),
   labels: z.array(z.string().min(1)).min(1).optional(),
+  // Etiquetas del chat (ChatTag) — un lead entra si su chat tiene cualquiera.
+  tagIds: z.array(z.string().min(1)).min(1).optional(),
   dateFrom: z.string().optional(),
   dateTo: z.string().optional(),
 }).default({});

@@ -84,6 +84,7 @@ async function handleGET(req: Request) {
             account: { select: { id: true, name: true, origen: true, leadIdPrefix: true } },
             contact: { select: { realName: true, leadNumber: true } },
             publicShareToken: true,
+            chatTags: { select: { tag: { select: { name: true } } } },
           },
         },
       },
@@ -107,7 +108,7 @@ async function handleGET(req: Request) {
     const attributions = await fetchChatAttributions(chatIds);
 
     const rows = scores.map(({ chat, ...score }) => {
-      const { publicShareToken, contact, ...chatRest } = chat;
+      const { publicShareToken, contact, chatTags, ...chatRest } = chat;
       return {
         ...score,
         chat: {
@@ -116,6 +117,7 @@ async function handleGET(req: Request) {
           contact: contact ? { ...contact, leadNumber: contact.leadNumber.toString() } : null,
           publicLink: publicChatUrl(tokens.get(chat.id)!),
           lastInboundAt: lastInbound.get(chat.id)?.toISOString() ?? null,
+          tags: chatTags.map((ct) => ct.tag.name),
         },
         campaign: attributions.get(chat.id) ?? null,
       };

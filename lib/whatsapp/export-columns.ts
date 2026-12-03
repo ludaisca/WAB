@@ -85,6 +85,8 @@ export interface LeadScoreRow {
     // importar quién mandó el último mensaje). Ver fetchLastInboundMessages()
     // en lib/whatsapp/chat-attribution.ts.
     lastInboundAt: string | null;
+    // Nombres de las etiquetas del chat (ChatTag), no las del contacto.
+    tags: string[];
   };
 }
 
@@ -183,6 +185,7 @@ export const EXPORT_COLUMNS: ExportColumnDef<LeadScoreRow>[] = [
   { key: "campaign", label: "Campaña", get: (r) => r.campaign?.name ?? "" },
   { key: "campaignType", label: "Tipo", get: (r) => (r.campaign ? campaignFirstWord(r.campaign.name) : "") },
   { key: "origin", label: "Origen", get: (r) => (r.campaign ? CAMPAIGN_ORIGIN_LABEL[r.campaign.origin] : "") },
+  { key: "chatTags", label: "Etiquetas", get: (r) => (r.chat.tags ?? []).join(" | ") },
   { key: "label", label: "Calificación", get: (r) => labelText(r.label) },
   { key: "score", label: "Score", get: (r) => String(r.score) },
   { key: "scorer", label: "Calificador", get: (r) => r.scorer.name },

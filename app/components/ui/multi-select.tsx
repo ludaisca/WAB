@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState, useRef, useEffect, useCallback } from "react";
-import { ChevronDown, X, Check } from "lucide-react";
+import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { ChevronDown, X, Check, Search } from "lucide-react";
 import { cn } from "./cn";
 
 interface Option {
@@ -14,6 +14,11 @@ interface MultiSelectProps {
   value?: string[];
   onChange?: (value: string[]) => void;
   placeholder?: string;
+  // Caja de búsqueda dentro del desplegable — para catálogos largos (p. ej. las
+  // ~2k etiquetas globales: sin ella, encontrar una entre cientos de
+  // "Campaña: …"/"Lead Ads: …" en una lista de 14rem era impracticable).
+  searchable?: boolean;
+  searchPlaceholder?: string;
   error?: string;
   disabled?: boolean;
   id?: string;
@@ -25,25 +30,45 @@ export function MultiSelect({
   value = [],
   onChange,
   placeholder = "Seleccionar...",
+  searchable = false,
+  searchPlaceholder = "Buscar...",
   error,
   disabled,
   id,
   className,
 }: MultiSelectProps) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const ref = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const selectedSet = new Set(value);
+
+  const visibleOptions = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!searchable || !q) return options;
+    return options.filter((o) => o.label.toLowerCase().includes(q));
+  }, [options, query, searchable]);
+
+  // La búsqueda no sobrevive al cierre: al reabrir se ve la lista completa.
+  const setOpenState = useCallback((next: boolean) => {
+    setOpen(next);
+    if (!next) setQuery("");
+  }, []);
+
+  useEffect(() => {
+    if (open) searchRef.current?.focus();
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
     function handler(e: MouseEvent) {
       if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
+        setOpenState(false);
       }
     }
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
-  }, [open]);
+  }, [open, setOpenState]);
 
   const toggle = useCallback(
     (val: string) => {
@@ -78,12 +103,12 @@ export function MultiSelect({
         aria-haspopup="listbox"
         aria-expanded={open}
         id={id}
-        onClick={() => !disabled && setOpen(!open)}
+        onClick={() => !disabled && setOpenState(!open)}
         onKeyDown={(e) => {
           if (disabled) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            setOpen(!open);
+            setOpenState(!open);
           }
         }}
         className={cn(
@@ -130,8 +155,31 @@ export function MultiSelect({
       {error && <p className="mt-1.5 text-xs text-danger">{error}</p>}
 
       {open && (
-        <div className="absolute z-50 mt-1.5 w-full rounded-xl border border-border bg-surface shadow-lg py-1 max-h-56 overflow-y-auto animate-fade-in">
-          {options.map((opt) => {
+        <div className="absolute z-50 mt-1.5 w-full rounded-xl border border-border bg-surface shadow-lg animate-fade-in overflow-hidden">
+          {searchable && (
+            <div className="relative border-b border-border">
+              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-darker" />
+              <input
+                ref={searchRef}
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    setOpenState(false);
+                  }
+                }}
+                placeholder={searchPlaceholder}
+                className="w-full bg-transparent pl-9 pr-3 py-2.5 text-sm text-foreground placeholder:text-muted-darker focus:outline-none"
+              />
+            </div>
+          )}
+          <div className="max-h-56 overflow-y-auto py-1">
+          {visibleOptions.length === 0 && (
+            <p className="px-3.5 py-2.5 text-sm text-muted-darker">Sin resultados</p>
+          )}
+          {visibleOptions.map((opt) => {
             const isSelected = selectedSet.has(opt.value);
             return (
               <button
@@ -159,6 +207,7 @@ export function MultiSelect({
               </button>
             );
           })}
+          </div>
         </div>
       )}
     </div>

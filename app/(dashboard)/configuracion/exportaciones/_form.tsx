@@ -278,6 +278,7 @@ export function SheetExportFormModal({ open, onClose, editId, initialData, onSav
 
     if (dataset === "LEAD_SCORES") {
       if (scorerIds.length) base.scorerIds = scorerIds;
+      if (tagIds.length) base.tagIds = tagIds;
       if (labels.length) base.labels = labels;
     } else if (dataset === "CAMPAIGN_RESULTS") {
       if (campaignIds.length) base.campaignIds = campaignIds;
@@ -452,6 +453,9 @@ export function SheetExportFormModal({ open, onClose, editId, initialData, onSav
                 <FormField label="Calificación">
                   {(id) => <MultiSelect id={id} options={LEAD_LABEL_OPTIONS} value={labels} onChange={setLabels} placeholder="Todas las calificaciones" />}
                 </FormField>
+                <FormField label="Etiquetas del chat">
+                  {(id) => <MultiSelect id={id} options={tagOptions} value={tagIds} onChange={setTagIds} placeholder="Todas las etiquetas" searchable searchPlaceholder="Buscar etiqueta..." />}
+                </FormField>
               </>
             )}
 
@@ -475,7 +479,7 @@ export function SheetExportFormModal({ open, onClose, editId, initialData, onSav
                   {(id) => <MultiSelect id={id} options={CHAT_STATUS_OPTIONS} value={chatStatuses} onChange={setChatStatuses} placeholder="Todos los estados" />}
                 </FormField>
                 <FormField label="Etiquetas">
-                  {(id) => <MultiSelect id={id} options={tagOptions} value={tagIds} onChange={setTagIds} placeholder="Todas las etiquetas" />}
+                  {(id) => <MultiSelect id={id} options={tagOptions} value={tagIds} onChange={setTagIds} placeholder="Todas las etiquetas" searchable searchPlaceholder="Buscar etiqueta..." />}
                 </FormField>
               </>
             )}
@@ -483,7 +487,7 @@ export function SheetExportFormModal({ open, onClose, editId, initialData, onSav
             {dataset === "CONTACTS" && (
               <>
                 <FormField label="Etiquetas">
-                  {(id) => <MultiSelect id={id} options={tagOptions} value={tagIds} onChange={setTagIds} placeholder="Todas las etiquetas" />}
+                  {(id) => <MultiSelect id={id} options={tagOptions} value={tagIds} onChange={setTagIds} placeholder="Todas las etiquetas" searchable searchPlaceholder="Buscar etiqueta..." />}
                 </FormField>
                 <FormField label="Estado de lead">
                   {(id) => <MultiSelect id={id} options={LEAD_STATUS_OPTIONS} value={leadStatuses} onChange={setLeadStatuses} placeholder="Todos los estados" />}
