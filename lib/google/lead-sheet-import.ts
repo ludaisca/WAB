@@ -7,6 +7,7 @@ import { isImageMime, isVideoMime } from "@/lib/whatsapp/media-store";
 import { getOrSaveHeaderMedia } from "@/lib/whatsapp/header-media-cache";
 import { shouldUpdateName } from "@/lib/whatsapp/contact-name";
 import { autoAssignChat } from "@/lib/whatsapp/auto-assign";
+import { applyAutoOriginTag } from "@/lib/whatsapp/auto-tag";
 import { isExpiredMediaError, refreshHeaderMediaFromLocalCopy, HEADER_MEDIA_EXPIRED_MESSAGE } from "@/lib/google/lead-sheet-header";
 import { parseLeadDate } from "@/lib/google/parse-lead-date";
 import type { LeadSheetSource, WAAccount, WATemplate } from "@prisma/client";
@@ -341,6 +342,10 @@ export async function importNewLeadsForSource(
       if (!existingChat?.assignedToId) {
         await autoAssignChat(source.waAccountId, chat.id);
       }
+
+      // El lead llenó un formulario de Lead Ads: cuenta como coincidencia de
+      // la regla de etiquetado por origen (si la cuenta la tiene activa).
+      await applyAutoOriginTag(source.waAccountId, chat.id);
 
       await prisma.contactTag.upsert({
         where: { contactId_tagId: { contactId: upsertedContact.id, tagId: leadAdsTag.id } },

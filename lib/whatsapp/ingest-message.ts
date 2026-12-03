@@ -2,6 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { botQueue, mediaDownloadQueue } from "@/lib/queue";
 import { autoAssignChat } from "@/lib/whatsapp/auto-assign";
+import { applyAutoOriginTag } from "@/lib/whatsapp/auto-tag";
 import { shouldUpdateName } from "@/lib/whatsapp/contact-name";
 import { getRedisClient } from "@/lib/redis";
 
@@ -138,6 +139,10 @@ export async function ingestInboundMessage(
         console.error("[ingest] media-download enqueue failed:", err);
       });
   }
+
+  // Etiqueta de origen (opt-in por cuenta). Antes de la notificación/bot para
+  // que la exportación por etiqueta ya lo vea en su siguiente sync; nunca lanza.
+  await applyAutoOriginTag(accountId, chat.id);
 
   let assignedToId = chat.assignedToId;
   if (!assignedToId) {

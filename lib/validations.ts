@@ -397,3 +397,26 @@ export const adjustBotPromptSchema = z.object({
 });
 
 export type AdjustBotPromptInput = z.infer<typeof adjustBotPromptSchema>;
+
+// Etiquetado automático por origen (WAAccount.autoTag*, ver lib/whatsapp/auto-tag.ts).
+// Las etiquetas llegan por NOMBRE: el catálogo global tiene ~2k etiquetas y
+// la ruta resuelve (o crea) la Tag correspondiente.
+export const autoTagConfigSchema = z
+  .object({
+    enabled: z.boolean(),
+    phrases: z.array(z.string().trim().min(3, "Cada frase debe tener al menos 3 caracteres").max(200)).max(20, "Máximo 20 frases"),
+    matchTagName: z.string().trim().max(50).nullable(),
+    defaultTagName: z.string().trim().max(50).nullable(),
+  })
+  .transform((v) => ({
+    ...v,
+    phrases: Array.from(new Set(v.phrases.filter(Boolean))),
+    matchTagName: v.matchTagName || null,
+    defaultTagName: v.defaultTagName || null,
+  }))
+  .refine((v) => !v.enabled || (v.matchTagName && v.phrases.length > 0), {
+    message: "Para activarlo indica al menos una frase y la etiqueta que se asigna cuando coincide",
+  })
+  .refine((v) => !v.matchTagName || !v.defaultTagName || v.matchTagName.toLowerCase() !== v.defaultTagName.toLowerCase(), {
+    message: "La etiqueta por defecto debe ser distinta de la de coincidencia",
+  });

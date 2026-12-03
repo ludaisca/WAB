@@ -216,6 +216,18 @@ model WAAccount {
   // esta cuenta que tengan atribución (campaña masiva o automatización de
   // Sheets). El admin siempre ve todo. Ver lib/whatsapp/chat-visibility.ts.
   hideUnattributedChats Boolean      @default(false)
+  // Etiquetado automático por origen (opt-in). Al llegar el primer mensaje
+  // del lead, si su texto contiene alguna de autoTagPhrases (sin importar
+  // mayúsculas ni acentos), o si el chat lo abrió una automatización de Lead
+  // Ads (Sheets), el chat recibe autoTagMatchTag; si no, autoTagDefaultTag.
+  // Un chat que ya tiene cualquiera de las dos no se vuelve a tocar. Ver
+  // lib/whatsapp/auto-tag.ts.
+  autoTagEnabled      Boolean  @default(false)
+  autoTagPhrases      String[] @default([])
+  autoTagMatchTagId   String?
+  autoTagMatchTag     Tag?     @relation("AutoTagMatch", fields: [autoTagMatchTagId], references: [id], onDelete: SetNull)
+  autoTagDefaultTagId String?
+  autoTagDefaultTag   Tag?     @relation("AutoTagDefault", fields: [autoTagDefaultTagId], references: [id], onDelete: SetNull)
   // Reportados por el webhook `phone_number_quality_update` de Meta — no se
   // consultan por API, solo llegan de forma reactiva (push). qualityRating es
   // el valor crudo que manda Meta (p. ej. "GREEN"/"YELLOW"/"RED" o el nombre
@@ -908,6 +920,9 @@ model Tag {
 
   contacts ContactTag[]
   chats    ChatTag[]
+
+  autoTagMatchAccounts   WAAccount[] @relation("AutoTagMatch")
+  autoTagDefaultAccounts WAAccount[] @relation("AutoTagDefault")
 
   @@map("tags")
 }

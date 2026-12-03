@@ -19,6 +19,7 @@ import { Switch } from "@/app/components/ui/switch";
 import { useToast } from "@/app/components/ui/toast";
 import { suggestLeadPrefix } from "@/lib/whatsapp/lead-id";
 import { formatDate } from "@/lib/timezone";
+import { AutoTagCard } from "./_auto-tag-card";
 
 interface AccountDetail {
   id: string;
@@ -559,6 +560,8 @@ export default function CuentaDetailPage() {
           </CardBody>
         </Card>
       )}
+
+      {isAdmin && <AutoTagCard accountId={account.id} />}
 
       {isAdmin && (
         <Card>
