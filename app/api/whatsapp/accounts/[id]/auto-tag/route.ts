@@ -9,14 +9,19 @@ import { autoTagConfigSchema } from "@/lib/validations";
 // lib/whatsapp/auto-tag.ts). Solo admin, como el resto de la configuración de
 // cuentas; la cuenta debe estar entre las suyas (propias o compartidas).
 
-async function authorize(params: Promise<{ id: string }>) {
+// Unión con discriminante explícito: con `{ error } | { id }` TypeScript
+// normaliza ambas ramas a `error?: …` y `access.error` queda como posible
+// `undefined`, lo que rompía el tipo de retorno del handler.
+type Access = { ok: false; error: NextResponse } | { ok: true; id: string };
+
+async function authorize(params: Promise<{ id: string }>): Promise<Access> {
   const session = await auth();
-  if (!session?.user?.id) return { error: NextResponse.json({ error: "No autorizado" }, { status: 401 }) };
-  if (session.user.role !== "admin") return { error: NextResponse.json({ error: "No autorizado" }, { status: 403 }) };
+  if (!session?.user?.id) return { ok: false, error: NextResponse.json({ error: "No autorizado" }, { status: 401 }) };
+  if (session.user.role !== "admin") return { ok: false, error: NextResponse.json({ error: "No autorizado" }, { status: 403 }) };
   const { id } = await params;
   const accountIds = await getUserAccountIds(session.user.id);
-  if (!accountIds.includes(id)) return { error: NextResponse.json({ error: "Cuenta no encontrada" }, { status: 404 }) };
-  return { id };
+  if (!accountIds.includes(id)) return { ok: false, error: NextResponse.json({ error: "Cuenta no encontrada" }, { status: 404 }) };
+  return { ok: true, id };
 }
 
 async function readConfig(id: string) {
@@ -52,7 +57,7 @@ async function resolveTagId(name: string | null): Promise<string | null> {
 async function handleGET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const access = await authorize(params);
-    if ("error" in access) return access.error;
+    if (!access.ok) return access.error;
     const config = await readConfig(access.id);
     if (!config) return NextResponse.json({ error: "Cuenta no encontrada" }, { status: 404 });
     return NextResponse.json(config);
@@ -65,7 +70,7 @@ async function handleGET(_req: Request, { params }: { params: Promise<{ id: stri
 async function handlePUT(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const access = await authorize(params);
-    if ("error" in access) return access.error;
+    if (!access.ok) return access.error;
 
     const parsed = autoTagConfigSchema.safeParse(await req.json());
     if (!parsed.success) {
