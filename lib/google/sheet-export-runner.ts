@@ -41,6 +41,14 @@ export async function migrateLegacySyncIfNeeded(account: GoogleAccount): Promise
   });
   if (claimed.count === 0) return;
 
+  // Si el usuario ya tiene exportaciones (aunque estén deshabilitadas), no
+  // crear los defaults: en el flujo viejo de reconexión se borraba la cuenta
+  // y se creaba un spreadsheet nuevo, y esta migración volvía a generar
+  // "Leads calificados"/"Resultados de campaña" una y otra vez. La fila queda
+  // marcada como migrada arriba, así que tampoco se reintenta.
+  const existingExports = await prisma.sheetExport.count({ where: { userId: account.userId } });
+  if (existingExports > 0) return;
+
   // skipDuplicates: si el usuario ya creó a mano un export apuntando a la misma
   // (spreadsheetId, sheetName) — ej. usando una de las pestañas sugeridas por el
   // form —, @@unique haría fallar el createMany completo (batch, no atómico por
@@ -481,6 +489,9 @@ export async function syncSingleExport(userId: string, exportId: string): Promis
 
   const row = await prisma.sheetExport.findFirst({ where: { id: exportId, userId } });
   if (!row) throw new Error("Exportación no encontrada");
+  // Un job pudo quedar en cola antes de que el usuario apagara la exportación;
+  // no sincronizar una fila deshabilitada.
+  if (!row.enabled) return;
 
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { role: true } });
   const accountIds = await getUserAccountIds(userId);

@@ -25,7 +25,26 @@ async function handlePOST() {
     console.error("[google-sheets] Error revocando token en Google:", err);
   }
 
-  await prisma.googleAccount.delete({ where: { userId: session.user.id } });
+  const disconnectedMessage =
+    "Cuenta de Google desconectada. Vuelve a conectar para reanudar la sincronización.";
+
+  // No borrar la fila: conserva spreadsheetId, legacyExportsMigratedAt y los
+  // tokens cifrados para que al reconectar no se cree otra hoja ni la
+  // migración vuelva a generar las exportaciones por defecto. "Desconectar"
+  // solo deshabilita la cuenta; enabled=false impide usar los tokens viejos.
+  await prisma.$transaction([
+    prisma.googleAccount.update({
+      where: { userId: session.user.id },
+      data: {
+        enabled: false,
+        lastSyncError: null,
+      },
+    }),
+    prisma.sheetExport.updateMany({
+      where: { userId: session.user.id, enabled: true },
+      data: { lastSyncError: disconnectedMessage },
+    }),
+  ]);
 
   return NextResponse.json({ success: true });
 }

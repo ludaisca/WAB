@@ -18,6 +18,16 @@ export async function processLeadSheetImportTick() {
   const settingsList = await prisma.appSettings.findMany({ where: { userId: { in: userIds } } });
   const settingsByUser = new Map(settingsList.map((s) => [s.userId, s]));
 
+  // Si la cuenta de Google del usuario está desconectada, la fuente no puede
+  // leer la hoja: reintentar cada 5 minutos solo llena el log (1,845 errores
+  // vistos tras la revocación de dic-2026) sin cambiar nada. Se omite en
+  // silencio hasta que la cuenta vuelva a estar habilitada.
+  const enabledGoogleAccounts = await prisma.googleAccount.findMany({
+    where: { userId: { in: userIds }, enabled: true },
+    select: { userId: true },
+  });
+  const usersWithGoogle = new Set(enabledGoogleAccounts.map((a) => a.userId));
+
   // Reutiliza el mismo horario laboral configurado para recuperación de leads —
   // un lead de Facebook Ads espera respuesta rápida, pero fuera del horario del
   // negocio se prefiere esperar al siguiente tick dentro de horario en vez de
@@ -25,6 +35,8 @@ export async function processLeadSheetImportTick() {
   const defaultBusinessHours = { timezone: MEXICO_CITY_TZ, startHour: 8, endHour: 20 };
 
   for (const source of sources as SourceWithRelations[]) {
+    if (!usersWithGoogle.has(source.userId)) continue;
+
     const settings = settingsByUser.get(source.userId);
     const hours: Pick<AppSettings, "leadRecoveryTimezone" | "leadRecoveryBusinessHourStart" | "leadRecoveryBusinessHourEnd"> =
       settings ?? {

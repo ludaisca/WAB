@@ -8,6 +8,9 @@ import type { GoogleAccount } from "@prisma/client";
 // segundos, 50 es holgadísimo; si se supera es que algo está tardando de más.
 const MAX_QUEUED_EXPORT_JOBS = 50;
 
+const REVOKED_GOOGLE_ERROR =
+  "El acceso a Google fue revocado. Vuelve a conectar tu cuenta en Configuración.";
+
 // El tick ya NO sincroniza: encola un job por exportación. Antes corría las 7
 // exportaciones de la cuenta dentro del mismo job (~5 min), que es más que el
 // lock de BullMQ — al vencer, el job se marcaba stalled y se re-entrega, y como
@@ -89,8 +92,14 @@ async function handleSyncError(account: GoogleAccount, err: unknown) {
       where: { id: account.id },
       data: {
         enabled: false,
-        lastSyncError: "El acceso a Google fue revocado. Vuelve a conectar tu cuenta en Configuración.",
+        lastSyncError: REVOKED_GOOGLE_ERROR,
       },
+    });
+    // La lista de exportaciones también debe explicar por qué están congeladas:
+    // el fallo ocurre a nivel de cuenta, antes de encolar cada export.
+    await prisma.sheetExport.updateMany({
+      where: { userId: account.userId, enabled: true },
+      data: { lastSyncError: REVOKED_GOOGLE_ERROR },
     });
     await prisma.notification.create({
       data: {

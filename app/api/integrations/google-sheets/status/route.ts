@@ -11,14 +11,23 @@ async function handleGET() {
 
   const account = await prisma.googleAccount.findUnique({ where: { userId: session.user.id } });
   if (!account) {
-    return NextResponse.json({ connected: false });
+    return NextResponse.json({ connected: false, enabled: false });
   }
+
+  // GoogleAccount.lastSyncedAt quedó obsoleto: el sync real ahora vive en cada
+  // SheetExport. La UI debe mostrar el último sync efectivo, no "Nunca"
+  // mientras las exportaciones sí están corriendo.
+  const lastExport = await prisma.sheetExport.findFirst({
+    where: { userId: session.user.id, lastSyncedAt: { not: null } },
+    orderBy: { lastSyncedAt: "desc" },
+    select: { lastSyncedAt: true },
+  });
 
   return NextResponse.json({
     connected: true,
     googleEmail: account.googleEmail,
     spreadsheetId: account.spreadsheetId,
-    lastSyncedAt: account.lastSyncedAt,
+    lastSyncedAt: lastExport?.lastSyncedAt ?? account.lastSyncedAt,
     lastSyncError: account.lastSyncError,
     enabled: account.enabled,
     // Sin las credenciales OAuth del entorno la conexión guardada es inservible:

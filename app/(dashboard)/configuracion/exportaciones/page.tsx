@@ -6,6 +6,7 @@ import { ArrowLeft, Plus, FileSpreadsheet, Pencil, Trash2, RefreshCw, ExternalLi
 import { PageHeader } from "@/app/components/ui/page-header";
 import { EntityList, EntityRow } from "@/app/components/ui/entity-list";
 import { Badge } from "@/app/components/ui/badge";
+import { Banner } from "@/app/components/ui/banner";
 import { Switch } from "@/app/components/ui/switch";
 import { Button } from "@/app/components/ui/button";
 import { DropdownItem } from "@/app/components/ui/dropdown";
@@ -22,6 +23,12 @@ const DATASET_BADGE_TONE: Record<string, "info" | "accent" | "warning" | "succes
   CONTACTS: "warning",
 };
 
+interface GoogleSheetsStatus {
+  connected: boolean;
+  enabled?: boolean;
+  lastSyncError?: string | null;
+}
+
 export default function ExportacionesPage() {
   const { success, error: toastError } = useToast();
   const [items, setItems] = useState<SheetExportRow[]>([]);
@@ -32,6 +39,7 @@ export default function ExportacionesPage() {
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [googleStatus, setGoogleStatus] = useState<GoogleSheetsStatus | null>(null);
 
   const fetchItems = useCallback(async () => {
     setLoading(true);
@@ -52,6 +60,13 @@ export default function ExportacionesPage() {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch-on-mount; fetchItems también se usa para refrescar manualmente
     fetchItems();
   }, [fetchItems]);
+
+  useEffect(() => {
+    fetch("/api/integrations/google-sheets/status")
+      .then((r) => r.json())
+      .then((d) => setGoogleStatus(d))
+      .catch(() => setGoogleStatus(null));
+  }, []);
 
   async function handleDelete() {
     if (!deleteId) return;
@@ -126,6 +141,21 @@ export default function ExportacionesPage() {
           </Button>
         }
       />
+
+      {googleStatus && (!googleStatus.connected || !googleStatus.enabled) && (
+        <Banner tone="warning" title="Google Sheets desconectado">
+          {googleStatus.lastSyncError ??
+            "Las exportaciones no se están sincronizando hasta que vuelvas a conectar tu cuenta de Google."}{" "}
+          <a href="/configuracion" className="font-medium underline underline-offset-4">
+            Ir a Configuración
+          </a>
+        </Banner>
+      )}
+      {googleStatus?.enabled && googleStatus.lastSyncError && (
+        <Banner tone="danger" title="Error de sincronización">
+          {googleStatus.lastSyncError}
+        </Banner>
+      )}
 
       <EntityList
         rows={items}

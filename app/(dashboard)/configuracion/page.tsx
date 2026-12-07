@@ -415,8 +415,14 @@ export default function SettingsPage() {
                       {googleStatus.lastSyncError && (
                         <Banner tone="danger">{googleStatus.lastSyncError}</Banner>
                       )}
+                      {!googleStatus.enabled && !googleStatus.lastSyncError && (
+                        <Banner tone="warning">
+                          La cuenta está desconectada. Vuelve a conectar para reanudar las exportaciones.
+                        </Banner>
+                      )}
                       <p className="text-sm text-foreground">
-                        Conectado como <span className="font-medium">{googleStatus.googleEmail}</span>
+                        {googleStatus.enabled ? "Conectado como" : "Cuenta vinculada"}:{" "}
+                        <span className="font-medium">{googleStatus.googleEmail}</span>
                       </p>
                       <p className="text-xs text-muted-darker">
                         Última sincronización:{" "}
@@ -439,12 +445,24 @@ export default function SettingsPage() {
                             Abrir hoja
                           </Button>
                         )}
-                        <Button size="sm" variant="secondary" icon={RefreshCw} onClick={handleSyncNow} loading={syncingNow}>
-                          Sincronizar ahora
-                        </Button>
-                        <Button size="sm" variant="danger" icon={Unlink} onClick={() => setDisconnectConfirmOpen(true)}>
-                          Desconectar
-                        </Button>
+                        {googleStatus.enabled ? (
+                          <>
+                            <Button size="sm" variant="secondary" icon={RefreshCw} onClick={handleSyncNow} loading={syncingNow}>
+                              Sincronizar ahora
+                            </Button>
+                            <Button size="sm" variant="danger" icon={Unlink} onClick={() => setDisconnectConfirmOpen(true)}>
+                              Desconectar
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            size="sm"
+                            icon={FileSpreadsheet}
+                            onClick={() => { window.location.href = "/api/integrations/google-sheets/connect"; }}
+                          >
+                            Reconectar Google
+                          </Button>
+                        )}
                       </div>
                     </>
                   )}
