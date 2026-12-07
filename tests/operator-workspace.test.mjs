@@ -22,7 +22,7 @@ test("páginas: conserva más de cien conversaciones y deduplica movimientos ent
 function leadRoute() {
   const calls = [];
   const scope = { accountId: { in: ["shared"] }, AND: [{ messages: { some: { campaignId: { not: null } } } }] };
-  const row = { id: "score", score: 80, chat: { id: "chat", publicShareToken: "existing", contact: null } };
+  const row = { id: "score", score: 80, chat: { id: "chat", publicShareToken: "existing", contact: null, chatTags: [] } };
   const route = load("app/api/whatsapp/lead-scores/route.ts", {
     "@/lib/maintenance-guard": { withMaintenanceGuard: handler => handler },
     "@/lib/auth": { auth: async () => ({ user: { id:"user", role:"user" } }) },
