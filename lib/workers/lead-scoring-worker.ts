@@ -102,12 +102,14 @@ async function runScheduledScorer(scorer: WALeadScorerBot, now: Date) {
 
   let anySuccess = false;
   let anyFailure = false;
+  let lastError: Error | null = null;
   for (const chat of dueChats) {
     try {
       await scoreChatWithScorer(chat.id, scorer);
       anySuccess = true;
     } catch (err) {
       anyFailure = true;
+      lastError = err instanceof Error ? err : new Error(String(err));
       console.error(`[lead-scoring] Error calificando chat ${chat.id} con el calificador ${scorer.id}:`, err);
     }
   }
@@ -125,6 +127,15 @@ async function runScheduledScorer(scorer: WALeadScorerBot, now: Date) {
   // usuario cada 5 minutos mientras el problema sigue sin resolverse.
   if (anyFailure && !anySuccess) {
     const title = `Calificador "${scorer.name}" con errores`;
+    const detail = lastError?.message ?? "Error desconocido";
+    const looksLikeConfig = /401|403|404|api key|permission|not found|model.*(not found|unsupported|deprecated|retired)/i.test(detail);
+    const looksLikeParse = /no devolvió un resultado válido|parseable|JSON/i.test(detail);
+    const hint = looksLikeConfig
+      ? "Revisa la clave de API y el modelo configurados en Calificadores."
+      : looksLikeParse
+        ? "El modelo no devolvió el JSON esperado; revisa el prompt y el modelo."
+        : "Parece un problema temporal del proveedor de IA; se reintentará en el próximo ciclo.";
+    const body = `No pudo evaluar ningún chat en su última corrida. ${hint} Último error: ${detail.slice(0, 300)}`;
     const recent = await prisma.notification.findFirst({
       where: {
         userId: scorer.userId,
@@ -139,7 +150,7 @@ async function runScheduledScorer(scorer: WALeadScorerBot, now: Date) {
           userId: scorer.userId,
           type: "SCORER_ERROR",
           title,
-          body: "No pudo evaluar ningún chat en su última corrida — revisa la clave de API y el modelo configurados en Calificadores.",
+          body,
           link: "/whatsapp/calificadores",
         },
       });

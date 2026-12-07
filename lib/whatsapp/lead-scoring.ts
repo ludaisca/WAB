@@ -114,6 +114,47 @@ Los mensajes del lead marcados ${PREDEFINED_TAG} son un toque en uno de esos bot
 
 export class LeadScoringError extends Error {}
 
+// Gemini devuelve 503 "high demand" de forma esporádica (visto en producción
+// el 2026-12-07): el tick anterior lo trataba como fallo definitivo y esperaba
+// 15 minutos al siguiente ciclo. Reintentar la llamada al modelo con backoff
+// resuelve la mayoría de estos picos dentro de la misma corrida, tanto en el
+// botón manual como en el scoring programado.
+const TRANSIENT_AI_RETRY_DELAYS_MS = [2000, 5000, 10000];
+
+function isTransientProviderError(err: unknown): boolean {
+  const e = err as
+    | { status?: number; statusCode?: number; code?: number; response?: { status?: number } }
+    | undefined;
+  const status =
+    e?.status ?? e?.statusCode ?? (typeof e?.code === "number" ? e.code : undefined) ?? e?.response?.status;
+  if (status && [429, 500, 502, 503, 504].includes(status)) return true;
+
+  const message = err instanceof Error ? err.message : String(err);
+  return /\[(429|500|502|503|504)\b|service unavailable|high demand|overloaded|unavailable|ECONNRESET|ETIMEDOUT|fetch failed/i.test(
+    message
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function completeWithTransientRetry<T>(fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!isTransientProviderError(err) || attempt >= TRANSIENT_AI_RETRY_DELAYS_MS.length) throw err;
+      const delay = TRANSIENT_AI_RETRY_DELAYS_MS[attempt];
+      console.warn(
+        `[lead-scoring] Error temporal del proveedor de IA (intento ${attempt + 1}), reintentando en ${delay}ms:`,
+        err instanceof Error ? err.message : err
+      );
+      await sleep(delay);
+    }
+  }
+}
+
 // Shared by the manual "Calificar" button (score/route.ts) and the scheduled
 // tick worker (lead-scoring-worker.ts) so both paths score identically and
 // log usage the same way — usage logging matters here because the scheduled
@@ -201,25 +242,27 @@ export async function scoreChatWithScorer(chatId: string, scorer: WALeadScorerBo
     .join("\n");
 
   const client = getAIProvider(apiKey);
-  const result = await client.complete({
-    model: scorer.model,
-    temperature: 0.2,
-    // Gemini 2.5+/3 "piensan" por defecto y ese razonamiento consume el mismo
-    // maxOutputTokens que la respuesta. Con 600, el pensamiento se comía casi
-    // todo el presupuesto y el JSON (summary de 3-5 líneas + details) salía
-    // truncado o vacío → "La IA no devolvió un resultado válido" en cada chat.
-    maxTokens: 8192,
-    messages: [
-      { role: "system", content: wrapUserPrompt(scorer.systemPrompt) },
-      { role: "system", content: JSON_CONTRACT },
-      ...(predefinedCount > 0 || quickReplies.length > 0
-        ? [{ role: "system" as const, content: templateRepliesNote(quickReplies) }]
-        : []),
-      // slice(-12000): si hay que recortar, se pierde el inicio de la
-      // conversación, nunca el final (lo más reciente).
-      { role: "user", content: transcript.slice(-12000) },
-    ],
-  });
+  const result = await completeWithTransientRetry(() =>
+    client.complete({
+      model: scorer.model,
+      temperature: 0.2,
+      // Gemini 2.5+/3 "piensan" por defecto y ese razonamiento consume el mismo
+      // maxOutputTokens que la respuesta. Con 600, el pensamiento se comía casi
+      // todo el presupuesto y el JSON (summary de 3-5 líneas + details) salía
+      // truncado o vacío → "La IA no devolvió un resultado válido" en cada chat.
+      maxTokens: 8192,
+      messages: [
+        { role: "system", content: wrapUserPrompt(scorer.systemPrompt) },
+        { role: "system", content: JSON_CONTRACT },
+        ...(predefinedCount > 0 || quickReplies.length > 0
+          ? [{ role: "system" as const, content: templateRepliesNote(quickReplies) }]
+          : []),
+        // slice(-12000): si hay que recortar, se pierde el inicio de la
+        // conversación, nunca el final (lo más reciente).
+        { role: "user", content: transcript.slice(-12000) },
+      ],
+    })
+  );
 
   const parsed = parseScoreResponse(result.content);
   if (!parsed) {
