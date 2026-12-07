@@ -1,4 +1,7 @@
-FROM node:22-alpine AS base
+# Pinear la versión de Alpine: `node:22-alpine` ya saltó a 3.25, donde
+# postgresql16-client desapareció (solo quedan 17+), y el sistema de
+# backup/restore necesita el cliente v16 para hablar con pgvector:pg16.
+FROM node:22-alpine3.24 AS base
 # postgresql16-client: matchea la versión mayor de "db" (pgvector/pgvector:pg16,
 # ver docker-compose.yml) — pg_dump/pg_restore/psql los usa lib/backup/ para el
 # sistema de respaldo/restauración, nunca el paquete de servidor completo.
