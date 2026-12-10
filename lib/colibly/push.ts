@@ -20,6 +20,9 @@ import {
   MESSAGE_TEXT_MAX,
   TEXT_VARIABLES,
   isQrChannel,
+  mentionNumber,
+  parseExecutives,
+  type Executive,
   sanitizeTemplateParam,
   toColiblyPhone,
   type TemplateValues,
@@ -61,6 +64,8 @@ export interface LeadData {
   accountName: string;
   details: Record<string, unknown>;
   chatId: string;
+  /** Ejecutivo en turno para este lead (null si no hay ejecutivos configurados). */
+  executive: Executive | null;
 }
 
 function str(v: unknown): string {
@@ -85,6 +90,7 @@ export function buildLeadData(ls: LeadScoreWithChat): LeadData {
     accountName: chat.account.name,
     details,
     chatId: chat.id,
+    executive: null,
   };
 }
 
@@ -106,6 +112,8 @@ async function resolveValue(source: string, lead: LeadData, fixedText: string): 
     case "account_name": return lead.accountName;
     case "public_link": return publicChatUrl(await ensurePublicChatToken(lead.chatId));
     case "fixed": return fixedText;
+    case "ejecutivo": return lead.executive ? `@${mentionNumber(lead.executive.phone)}` : "";
+    case "ejecutivo_nombre": return lead.executive?.name ?? "";
     default: return "";
   }
 }
@@ -149,6 +157,26 @@ export async function renderMessageText(template: string, lead: LeadData): Promi
     out.push(line);
   }
   return out.join("\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, MESSAGE_TEXT_MAX);
+}
+
+/**
+ * Toma el siguiente ejecutivo por turnos y avanza el contador (atómico).
+ * `peek` solo dice quién sigue, sin avanzar (para la prueba).
+ */
+export async function nextExecutive(integration: ColiblyIntegration, peek = false): Promise<Executive | null> {
+  const list = parseExecutives(integration.executives);
+  if (list.length === 0) return null;
+  if (peek) return list[integration.executiveCursor % list.length];
+  const updated = await prisma.coliblyIntegration.update({
+    where: { id: integration.id },
+    data: { executiveCursor: { increment: 1 } },
+    select: { executiveCursor: true },
+  });
+  return list[(updated.executiveCursor - 1) % list.length];
+}
+
+function executiveOf(push: ColiblyLeadPush): Executive | null {
+  return push.executivePhone ? { name: push.executiveName ?? "", phone: push.executivePhone } : null;
 }
 
 /** Valida que la configuración alcance para enviar. Devuelve el motivo si no. */
@@ -331,7 +359,7 @@ export async function runColiblyIntegration(integration: ColiblyIntegration): Pr
       });
       continue;
     }
-    const r = await processOne(apiKey, integration, push, buildLeadData(ls));
+    const r = await processOne(apiKey, integration, push, { ...buildLeadData(ls), executive: executiveOf(push) });
     budget--;
     if (r.ok) sent++;
     else {
@@ -384,6 +412,15 @@ export async function runColiblyIntegration(integration: ColiblyIntegration): Pr
         // P2002: otra corrida ya lo tomó — el @@unique es justo la garantía de "una sola vez".
         if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002") continue;
         throw err;
+      }
+
+      // El turno se toma solo cuando el envío ya es nuestro, para no saltarse a nadie.
+      lead.executive = await nextExecutive(integration);
+      if (lead.executive) {
+        push = await prisma.coliblyLeadPush.update({
+          where: { id: push.id },
+          data: { executiveName: lead.executive.name || null, executivePhone: lead.executive.phone },
+        });
       }
 
       const r = await processOne(apiKey, integration, push, lead);

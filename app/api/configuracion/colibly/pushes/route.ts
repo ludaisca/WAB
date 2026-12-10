@@ -58,6 +58,7 @@ async function handleGET(req: Request) {
         retryable: r.retryable,
         error: r.error,
         messageSent: Boolean(r.coliblyMessageId),
+        executiveName: r.executiveName || r.executivePhone,
         createdAt: r.createdAt.toISOString(),
         sentAt: r.sentAt?.toISOString() ?? null,
       })),

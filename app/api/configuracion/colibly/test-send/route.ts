@@ -4,7 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/crypto";
 import { rateLimit } from "@/lib/rate-limit";
 import { getUserAccountIds } from "@/lib/shared-accounts";
-import { buildLeadData, LEAD_INCLUDE, renderMessageText, sendConfiguredMessage } from "@/lib/colibly/push";
+import { buildLeadData, LEAD_INCLUDE, nextExecutive, renderMessageText, sendConfiguredMessage } from "@/lib/colibly/push";
 import { isQrChannel, toColiblyPhone } from "@/lib/colibly/shared";
 import { coliblyErrorResponse, requireAdmin } from "@/lib/colibly/admin";
 
@@ -51,13 +51,15 @@ async function handlePOST(req: Request) {
     });
     if (!sample) return NextResponse.json({ error: "No hay ningún lead calificado para tomar datos de ejemplo" }, { status: 400 });
 
-    const lead = buildLeadData(sample);
+    // El ejecutivo que sigue en turno, sin avanzar el turno.
+    const lead = { ...buildLeadData(sample), executive: await nextExecutive(integration, true) };
     const messageId = await sendConfiguredMessage(decrypt(integration.apiKey), integration, lead, undefined, override);
 
     return NextResponse.json({
       ok: true,
       messageId,
       sampleLead: lead.leadName || lead.phone,
+      executive: lead.executive?.name || lead.executive?.phone || null,
       ...(qr ? { text: await renderMessageText(integration.messageText ?? "", lead) } : {}),
     });
   } catch (error) {

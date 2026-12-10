@@ -6,7 +6,7 @@ import { encrypt } from "@/lib/crypto";
 import { getUserAccountIds } from "@/lib/shared-accounts";
 import { colibly } from "@/lib/colibly/client";
 import { configProblem } from "@/lib/colibly/push";
-import { COLIBLY_LABELS, MESSAGE_TEXT_MAX, VALUE_SOURCES } from "@/lib/colibly/shared";
+import { COLIBLY_LABELS, MAX_EXECUTIVES, MESSAGE_TEXT_MAX, VALUE_SOURCES } from "@/lib/colibly/shared";
 import { MASK, coliblyErrorResponse, requireAdmin, serializeIntegration } from "@/lib/colibly/admin";
 
 async function stats(integrationId: string | undefined) {
@@ -46,6 +46,10 @@ const patchSchema = z.object({
   conversationId: z.string().max(64).nullable().optional(),
   conversationName: z.string().max(200).nullable().optional(),
   messageText: z.string().max(MESSAGE_TEXT_MAX).nullable().optional(),
+  executives: z
+    .array(z.object({ name: z.string().trim().max(60), phone: z.string().trim().max(30) }))
+    .max(MAX_EXECUTIVES)
+    .optional(),
   templateName: z.string().max(512).nullable().optional(),
   templateLanguage: z.string().max(15).nullable().optional(),
   templateValues: z
@@ -79,6 +83,17 @@ async function handlePATCH(req: Request) {
       const digits = (body.fixedPhone ?? "").replace(/\D/g, "");
       if (digits && digits.length < 10) return NextResponse.json({ error: "El número fijo debe tener al menos 10 dígitos" }, { status: 400 });
       data.fixedPhone = digits || null;
+    }
+
+    if (body.executives !== undefined) {
+      const list = body.executives
+        .map((e) => ({ name: e.name, phone: e.phone.replace(/\D/g, "") }))
+        .filter((e) => e.name || e.phone);
+      const bad = list.find((e) => e.phone.length < 10);
+      if (bad) return NextResponse.json({ error: `El número de ${bad.name || "un ejecutivo"} debe tener al menos 10 dígitos` }, { status: 400 });
+      data.executives = list;
+      // Si cambia la lista, el turno vuelve a empezar por el primero.
+      if (JSON.stringify(list) !== JSON.stringify(current?.executives ?? [])) data.executiveCursor = 0;
     }
 
     if (body.accountIds !== undefined) {

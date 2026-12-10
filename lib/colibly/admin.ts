@@ -5,6 +5,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/crypto";
 import { ColiblyError } from "./client";
+import { parseExecutives } from "./shared";
 
 export const MASK = "••••••••";
 
@@ -31,6 +32,8 @@ export function serializeIntegration(i: ColiblyIntegration | null) {
     conversationId: i.conversationId,
     conversationName: i.conversationName,
     messageText: i.messageText,
+    executives: parseExecutives(i.executives),
+    executiveCursor: i.executiveCursor,
     templateName: i.templateName,
     templateLanguage: i.templateLanguage,
     templateValues: i.templateValues ?? {},

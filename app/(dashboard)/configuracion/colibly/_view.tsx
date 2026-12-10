@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, PlugZap, Play, RefreshCw, RotateCcw, Save, Send } from "lucide-react";
+import { ArrowLeft, PlugZap, Play, Plus, RefreshCw, RotateCcw, Save, Send, Trash2 } from "lucide-react";
 import { Card, CardBody, CardFooter, CardTitle } from "@/app/components/ui/card";
 import { Button } from "@/app/components/ui/button";
 import { Badge } from "@/app/components/ui/badge";
@@ -32,7 +32,9 @@ import {
   RECIPIENT_MODES_TEMPLATE,
   TEXT_VARIABLES,
   VALUE_SOURCES,
+  MAX_EXECUTIVES,
   isQrChannel,
+  type Executive,
   type RecipientMode,
   type TemplateValues,
   type ValueSource,
@@ -52,6 +54,8 @@ interface Integration {
   conversationId: string | null;
   conversationName: string | null;
   messageText: string | null;
+  executives: Executive[];
+  executiveCursor: number;
   templateName: string | null;
   templateLanguage: string | null;
   templateValues: TemplateValues;
@@ -93,6 +97,7 @@ interface PushRow {
   retryable: boolean;
   error: string | null;
   messageSent: boolean;
+  executiveName: string | null;
   createdAt: string;
   sentAt: string | null;
 }
@@ -112,6 +117,8 @@ const DEFAULTS: Integration = {
   conversationId: null,
   conversationName: null,
   messageText: null,
+  executives: [],
+  executiveCursor: 0,
   templateName: null,
   templateLanguage: null,
   templateValues: {},
@@ -336,6 +343,10 @@ export function ColiblyView() {
     setForm((f) => ({ ...f, conversationId: id || null, conversationName: c?.label ?? null }));
   }
 
+  function setExecutive(index: number, patch: Partial<Executive>) {
+    setForm((f) => ({ ...f, executives: f.executives.map((e, i) => (i === index ? { ...e, ...patch } : e)) }));
+  }
+
   function insertVariable(key: string) {
     const token = `{${key}}`;
     const el = messageRef.current;
@@ -365,7 +376,7 @@ export function ColiblyView() {
     }));
   }
 
-  async function save() {
+  async function save(silent = false): Promise<boolean> {
     setSaving(true);
     try {
       const fields = qr ? [] : (selectedTemplate?.fields ?? []);
@@ -382,6 +393,7 @@ export function ColiblyView() {
             conversationId: form.conversationId,
             conversationName: form.conversationName,
             messageText: form.messageText,
+            executives: form.executives,
             templateName: form.templateName,
             templateLanguage: form.templateLanguage,
             templateValues: Object.fromEntries(fields.map((f) => [f.key, form.templateValues[f.key] ?? { source: "fixed", text: "" }])),
@@ -393,9 +405,11 @@ export function ColiblyView() {
         }),
       );
       applyIntegration(data.integration, data.stats);
-      success("Configuración guardada");
+      if (!silent) success("Configuración guardada");
+      return true;
     } catch (err) {
       toastError(err instanceof Error ? err.message : "No se pudo guardar");
+      return false;
     } finally {
       setSaving(false);
     }
@@ -436,19 +450,22 @@ export function ColiblyView() {
     }
   }
 
+  /** Guarda lo que está en pantalla y manda la prueba con esa configuración. */
   async function testSend() {
     setTesting(true);
     try {
-      const data = await jsonOrThrow<{ sampleLead: string }>(
+      if (!(await save(true))) return;
+      const data = await jsonOrThrow<{ sampleLead: string; executive: string | null }>(
         await fetch("/api/configuracion/colibly/test-send", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(
-            isQrChannel(saved?.channelKind) ? { conversationId: testConversationId || saved?.conversationId } : { phone: testPhone },
-          ),
+          body: JSON.stringify(qr ? { conversationId: testConversationId || form.conversationId } : { phone: testPhone }),
         }),
       );
-      success(`Prueba enviada con los datos de ${data.sampleLead}`);
+      success(
+        `Prueba enviada con los datos de ${data.sampleLead}` +
+          (data.executive ? `, arrobando a ${data.executive} (sigue en turno; la prueba no avanza el turno)` : ""),
+      );
     } catch (err) {
       toastError(err instanceof Error ? err.message : "No se pudo enviar la prueba");
     } finally {
@@ -488,6 +505,7 @@ export function ColiblyView() {
       ),
     },
     { key: "account", header: "Cuenta", hideBelow: "md", render: (r) => r.accountName },
+    { key: "executive", header: "Ejecutivo", hideBelow: "sm", render: (r) => r.executiveName ?? <span className="text-muted-darker">—</span> },
     {
       key: "label",
       header: "Calificación",
@@ -744,6 +762,55 @@ export function ColiblyView() {
                   )}
                   {conversationsError && <Banner tone="danger">{conversationsError}</Banner>}
 
+                  <div className="space-y-3">
+                    <div>
+                      <p className="text-sm font-medium text-foreground">Ejecutivos que reciben los leads</p>
+                      <p className="text-xs text-muted-darker">
+                        Se turnan uno por uno: el primer lead al primero, el siguiente al segundo, y así. Usa {"{ejecutivo}"} en el
+                        texto para arrobar al que le toca. Vacío = nadie se arroba.
+                      </p>
+                    </div>
+                    {form.executives.map((ex, i) => {
+                      const next = saved?.executives.length
+                        ? saved.executiveCursor % saved.executives.length === i
+                        : false;
+                      return (
+                        <div key={i} className="flex flex-col sm:flex-row sm:items-end gap-2">
+                          <FormField label={`Ejecutivo ${i + 1}`} className="flex-1">
+                            {(id) => (
+                              <Input id={id} value={ex.name} onChange={(e) => setExecutive(i, { name: e.target.value })} placeholder="Nombre" />
+                            )}
+                          </FormField>
+                          <FormField label="WhatsApp" hint={i === 0 ? "10 dígitos o con lada" : undefined} className="flex-1">
+                            {(id) => (
+                              <Input id={id} value={ex.phone} onChange={(e) => setExecutive(i, { phone: e.target.value })} inputMode="tel" placeholder="5512345678" />
+                            )}
+                          </FormField>
+                          <div className="flex items-center gap-2 sm:pb-1">
+                            {next && <Badge tone="accent" size="sm">Sigue</Badge>}
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              icon={Trash2}
+                              aria-label={`Quitar ejecutivo ${i + 1}`}
+                              onClick={() => set("executives", form.executives.filter((_, j) => j !== i))}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {form.executives.length < MAX_EXECUTIVES && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={Plus}
+                        onClick={() => set("executives", [...form.executives, { name: "", phone: "" }])}
+                      >
+                        Agregar ejecutivo
+                      </Button>
+                    )}
+                  </div>
+
                   <FormField
                     label="Texto del mensaje"
                     hint={`Toca una variable para insertarla. Una línea cuyas variables vienen vacías no se manda. Máx. ${MESSAGE_TEXT_MAX} caracteres.`}
@@ -857,50 +924,44 @@ export function ColiblyView() {
                 </>
               )}
             </CardBody>
-            <CardFooter>
-              <Button icon={Save} onClick={save} loading={saving}>
+            <CardFooter className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-end sm:justify-between">
+              <div className="flex flex-col sm:flex-row sm:items-end gap-2 flex-1">
+                {form.channelId && qr && form.recipientMode !== "conversation" && (
+                  <FormField label="Grupo o chat para la prueba" className="flex-1">
+                    {(id) => (
+                      <SearchableSelect
+                        id={id}
+                        options={conversationOptions}
+                        value={testConversationId}
+                        onChange={setTestConversationId}
+                        placeholder={conversationsLoading ? "Cargando…" : "Elige un grupo o chat"}
+                        searchPlaceholder="Buscar por nombre o teléfono"
+                      />
+                    )}
+                  </FormField>
+                )}
+                {form.channelId && !qr && (
+                  <FormField label="Tu número para la prueba" className="flex-1">
+                    {(id) => <Input id={id} value={testPhone} onChange={(e) => setTestPhone(e.target.value)} inputMode="tel" placeholder="5512345678" />}
+                  </FormField>
+                )}
+                <Button
+                  variant="secondary"
+                  icon={Send}
+                  onClick={testSend}
+                  loading={testing}
+                  disabled={!form.channelId || saving}
+                  title="Guarda la configuración y manda un mensaje de prueba con los datos del lead calificado más reciente"
+                >
+                  Enviar mensaje de prueba
+                </Button>
+              </div>
+              <Button icon={Save} onClick={() => void save()} loading={saving && !testing}>
                 Guardar configuración
               </Button>
             </CardFooter>
           </Card>
 
-          {/* Prueba */}
-          {saved?.channelId && (isQrChannel(saved.channelKind) ? saved.messageText : saved.templateName) && (
-            <Card>
-              <CardBody className="space-y-4">
-                <CardTitle>Enviar una prueba</CardTitle>
-                <p className="text-sm text-muted-darker">
-                  {isQrChannel(saved.channelKind)
-                    ? "Manda el texto guardado al grupo o chat que elijas, con los datos del lead calificado más reciente."
-                    : "Manda la plantilla guardada a tu número con los datos del lead calificado más reciente."}{" "}
-                  No marca a ese lead como enviado.
-                </p>
-                <div className="flex flex-col sm:flex-row sm:items-end gap-3">
-                  {isQrChannel(saved.channelKind) ? (
-                    <FormField label="Grupo o chat de prueba" className="flex-1">
-                      {(id) => (
-                        <SearchableSelect
-                          id={id}
-                          options={conversationOptions}
-                          value={testConversationId || saved.conversationId || ""}
-                          onChange={setTestConversationId}
-                          placeholder={conversationsLoading ? "Cargando…" : "Elige un grupo o chat"}
-                          searchPlaceholder="Buscar por nombre o teléfono"
-                        />
-                      )}
-                    </FormField>
-                  ) : (
-                    <FormField label="Tu número" className="flex-1">
-                      {(id) => <Input id={id} value={testPhone} onChange={(e) => setTestPhone(e.target.value)} inputMode="tel" placeholder="5512345678" />}
-                    </FormField>
-                  )}
-                  <Button variant="secondary" icon={Send} onClick={testSend} loading={testing}>
-                    Enviar prueba
-                  </Button>
-                </div>
-              </CardBody>
-            </Card>
-          )}
         </>
       )}
 

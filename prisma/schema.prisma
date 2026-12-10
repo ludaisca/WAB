@@ -1371,6 +1371,11 @@ model ColiblyIntegration {
   templateValues   Json?
   // Texto para números por QR, con variables {lead_name}, {summary}, etc.
   messageText      String?   @db.Text
+  // Ejecutivos que se reparten los leads por turnos: [{ name, phone }].
+  // {ejecutivo} en el texto los arroba (@número). executiveCursor cuenta
+  // cuántos leads se han asignado; el siguiente es cursor % length.
+  executives       Json?
+  executiveCursor  Int       @default(0)
   labels           String[]  @default(["oportunidad", "prioridad_alta"])
   accountIds       String[]  @default([]) // vacío = todas las cuentas del admin
   scorerIds        String[]  @default([]) // vacío = todos los calificadores
@@ -1405,6 +1410,9 @@ model ColiblyLeadPush {
   attempts         Int                @default(0)
   retryable        Boolean            @default(true)
   coliblyMessageId String?
+  // Ejecutivo asignado por turno al crear el envío; un reintento conserva el mismo.
+  executiveName    String?
+  executivePhone   String?
   error            String?
   sentAt           DateTime?
   createdAt        DateTime           @default(now()) @map("created_at")

@@ -60,11 +60,42 @@ export type RecipientMode = "lead" | "fixed" | "conversation";
 
 export const isQrChannel = (kind: string | null | undefined) => kind === "qr";
 
-/** Variables del texto libre (QR): {lead_name}, {summary}, … — todas menos "fixed". */
-export const TEXT_VARIABLES = VALUE_SOURCES.filter((s) => s.value !== "fixed");
+/** Variables del texto libre (QR): {lead_name}, {summary}, … — todas menos "fixed", más el ejecutivo en turno. */
+export const TEXT_VARIABLES: { value: string; label: string }[] = [
+  { value: "ejecutivo", label: "Ejecutivo en turno, arrobado (@número)" },
+  { value: "ejecutivo_nombre", label: "Nombre del ejecutivo en turno" },
+  ...VALUE_SOURCES.filter((s) => s.value !== "fixed"),
+];
+
+export interface Executive {
+  name: string;
+  phone: string;
+}
+
+export const MAX_EXECUTIVES = 20;
+
+/** Lista de ejecutivos desde el JSON guardado, descartando entradas inválidas. */
+export function parseExecutives(raw: unknown): Executive[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((e): e is Executive => !!e && typeof e === "object" && typeof e.phone === "string" && e.phone.length >= 10)
+    .map((e) => ({ name: typeof e.name === "string" ? e.name : "", phone: e.phone }));
+}
+
+/**
+ * Número como lo usa WhatsApp para arrobar en un grupo (sin "+"). Los
+ * celulares de México van como 521 + 10 dígitos, igual que llegan los wa_id.
+ */
+export function mentionNumber(phone: string): string {
+  const d = phone.replace(/\D/g, "");
+  if (d.length === 10) return `521${d}`;
+  if (d.length === 12 && d.startsWith("52")) return `521${d.slice(2)}`;
+  return d;
+}
 
 export const DEFAULT_MESSAGE_TEXT = [
-  "Nuevo lead de WAB: {label} ({score}/100)",
+  "Lead para {ejecutivo}",
+  "{label} ({score}/100)",
   "Nombre: {lead_name}",
   "Teléfono: {phone}",
   "Producto: {producto_interes}",
