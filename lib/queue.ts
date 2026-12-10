@@ -40,6 +40,9 @@ export const leadSheetImportQueue = new Queue("lead-sheet-import", { connection,
 export const templateSyncQueue = new Queue("template-sync", { connection, defaultJobOptions });
 export const agentActionExpiryQueue = new Queue("agent-action-expiry", { connection, defaultJobOptions });
 export const systemDiagnosticsQueue = new Queue("system-diagnostics", { connection, defaultJobOptions });
+// Envío de leads calificados a Colibly (lib/colibly/push.ts): tick cada 5 min
+// + "Ejecutar ahora" desde /configuracion/colibly.
+export const coliblyPushQueue = new Queue("colibly-push", { connection, defaultJobOptions });
 export const crmEjecutivosSyncQueue = new Queue("crm-ejecutivos-sync", { connection, defaultJobOptions });
 export const backupQueue = new Queue("system-backup", { connection, defaultJobOptions });
 // defaultJobOptions (attempts:3) — a diferencia de restoreQueue, regenerar un
@@ -64,5 +67,5 @@ export const ALL_QUEUES = [
   botQueue, campaignQueue, ragQueue, mediaDownloadQueue, mediaCleanupQueue,
   audioTranscribeQueue, botSendQueue, leadScoringQueue, leadRecoveryQueue,
   sheetsSyncQueue, leadSheetImportQueue, templateSyncQueue, agentActionExpiryQueue,
-  systemDiagnosticsQueue, crmEjecutivosSyncQueue, backupQueue, reportQueue, restoreQueue,
+  systemDiagnosticsQueue, coliblyPushQueue, crmEjecutivosSyncQueue, backupQueue, reportQueue, restoreQueue,
 ];

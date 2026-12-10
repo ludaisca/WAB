@@ -19,7 +19,8 @@ import { processCrmEjecutivosSyncTick } from "./crm-ejecutivos-sync-worker";
 import { processBackupJob, processScheduledBackupTick } from "./backup-worker";
 import { processRestoreJob } from "./restore-worker";
 import { processReportJob } from "./report-worker";
-import { mediaCleanupQueue, leadScoringQueue, leadRecoveryQueue, campaignQueue, sheetsSyncQueue, leadSheetImportQueue, templateSyncQueue, agentActionExpiryQueue, systemDiagnosticsQueue, backupQueue, restoreQueue } from "@/lib/queue";
+import { processColiblyPushTick } from "@/lib/colibly/push";
+import { mediaCleanupQueue, leadScoringQueue, leadRecoveryQueue, campaignQueue, sheetsSyncQueue, leadSheetImportQueue, templateSyncQueue, agentActionExpiryQueue, systemDiagnosticsQueue, backupQueue, restoreQueue, coliblyPushQueue } from "@/lib/queue";
 // crmEjecutivosSyncQueue NO se importa aquí — el tick automático está
 // desactivado (ver el bloque comentado más abajo), y app/api/crm-ejecutivos/
 // sync-now/route.ts ya la importa directo de lib/queue.ts para el trigger manual.
@@ -166,6 +167,13 @@ export function startWorkers() {
     await processCrmEjecutivosSyncTick();
   }, { connection, concurrency: 1 });
 
+  // Manda WhatsApp reales por Colibly: concurrency 1 para que el tick y el
+  // "Ejecutar ahora" nunca corran a la vez (además del @@unique por chat).
+  // Una corrida son ≤20 leads con pausas: lock largo por si Colibly tarda.
+  const coliblyPushWorker = createGuardedWorker("colibly-push", async () => {
+    await processColiblyPushTick();
+  }, { connection, concurrency: 1, ...LONG_JOB_OPTIONS });
+
   const backupWorker = createGuardedWorker("system-backup", async (job) => {
     // Misma cola lleva el tick diario ("scheduled-tick") y los backups
     // manuales disparados desde la UI ("manual") — concurrency 1 evita que dos
@@ -194,7 +202,7 @@ export function startWorkers() {
     });
   }, { connection, concurrency: 2, ...LONG_JOB_OPTIONS });
 
-  workers.push(botWorker, campaignWorker, ragWorker, mediaWorker, mediaCleanupWorker, audioTranscribeWorker, botSendWorker, leadScoringWorker, leadRecoveryWorker, sheetsSyncWorker, leadSheetImportWorker, templateSyncWorker, agentActionExpiryWorker, systemDiagnosticsWorker, backupWorker, restoreWorker, reportWorker, crmEjecutivosSyncWorker);
+  workers.push(botWorker, campaignWorker, ragWorker, mediaWorker, mediaCleanupWorker, audioTranscribeWorker, botSendWorker, leadScoringWorker, leadRecoveryWorker, sheetsSyncWorker, leadSheetImportWorker, templateSyncWorker, agentActionExpiryWorker, systemDiagnosticsWorker, backupWorker, restoreWorker, reportWorker, crmEjecutivosSyncWorker, coliblyPushWorker);
 
   // 2am, antes del purge de media-cleanup (3am) — así el backup diario
   // captura los medios que esa limpieza va a purgar esa misma madrugada, no
@@ -324,6 +332,22 @@ export function startWorkers() {
       { jobId: "system-diagnostics-tick", repeat: { pattern: "0 * * * *", tz: MEXICO_CITY_TZ } }
     )
     .catch((err) => console.error("[workers] No se pudo programar system-diagnostics:", err));
+
+  // Solo trabaja para integraciones con enabled=true (apagadas por defecto).
+  // attempts:1 — si una corrida falla, la siguiente viene en 5 minutos y los
+  // envíos fallidos se reintentan por su cuenta (ColiblyLeadPush.attempts).
+  coliblyPushQueue
+    .add(
+      "tick",
+      {},
+      {
+        jobId: "colibly-push-tick",
+        attempts: 1,
+        removeOnComplete: { count: 20 },
+        repeat: { pattern: "*/5 * * * *", tz: MEXICO_CITY_TZ },
+      }
+    )
+    .catch((err) => console.error("[workers] No se pudo programar colibly-push:", err));
 
   // Tick automático DESACTIVADO a propósito (Luis, 2026-08-17) — mientras se
   // valida el volumen real (cientos de prospectos por ejecutivo desde que se

@@ -26,6 +26,7 @@ const LABELS: Record<string, string> = {
   "crm-ejecutivos": "CRM Ejecutivos",
   exportaciones: "Exportaciones",
   reportes: "Reportes",
+  colibly: "Envío a Colibly",
   // "automatizacion" tiene su propia página (/whatsapp/campanas/automatizacion,
   // ver page.tsx ahí) — antes era una pestaña client-side sin ruta propia, lo
   // que dejaba este segmento clicable hacia una URL sin page.tsx y Next.js

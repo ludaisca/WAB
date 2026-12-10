@@ -37,6 +37,7 @@ model User {
   systemRestoreLogs      SystemRestoreLog[]
   audioTranscriptions    AudioTranscriptionUsage[]
   systemReports          SystemReport[]
+  coliblyIntegration     ColiblyIntegration?
 
   @@map("users")
 }
@@ -327,6 +328,7 @@ model WAChat {
   chatTags         ChatTag[]
   leadScores       WALeadScore[]
   recoveryAttempts WALeadRecoveryAttempt[]
+  coliblyPushes    ColiblyLeadPush[]
 
   @@unique([accountId, remoteJid])
   @@index([assignedToId])
@@ -1331,4 +1333,80 @@ model ExternalProspect {
   @@index([phoneKey])
   @@index([trackedExecutiveId])
   @@map("external_prospects")
+}
+
+// Envío automático de leads calificados a Colibly (crm.colibly.com), otro CRM
+// de WhatsApp: los chats que un calificador deja en oportunidad/prioridad alta
+// se dan de alta allá (contacto + etiquetas + nota) y se les manda una
+// plantilla desde un número de Colibly. Una configuración por admin; la llave
+// de API va cifrada (lib/crypto.ts). Ver lib/colibly/ y el worker colibly-push.
+// Sin enums a propósito (mismo criterio que graphApiVersion): strings validados
+// en la API, así un rollback no choca con un valor nuevo.
+model ColiblyIntegration {
+  id               String    @id @default(cuid())
+  userId           String    @unique
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  enabled          Boolean   @default(false)
+  apiKey           String?
+  organizationName String?
+  // Número de Colibly desde el que sale la plantilla.
+  channelId        String?
+  channelName      String?
+  // "lead" = la plantilla le llega al lead; "fixed" = le llega a fixedPhone
+  // (aviso interno a un vendedor). El contacto en Colibly siempre es el lead.
+  recipientMode    String    @default("lead")
+  fixedPhone       String?
+  sendMessage      Boolean   @default(true)
+  templateName     String?
+  templateLanguage String?
+  // { "<key de campo de la plantilla>": { source, text? } } — ver lib/colibly/lead-values.ts
+  templateValues   Json?
+  labels           String[]  @default(["oportunidad", "prioridad_alta"])
+  accountIds       String[]  @default([]) // vacío = todas las cuentas del admin
+  scorerIds        String[]  @default([]) // vacío = todos los calificadores
+  tags             String[]  @default(["WAB"])
+  stageId          String?
+  addNote          Boolean   @default(true)
+  // Solo se envían calificaciones posteriores a este momento (se fija al
+  // encender), salvo includeExisting.
+  activatedAt      DateTime?
+  includeExisting  Boolean   @default(false)
+  lastRunAt        DateTime?
+  lastError        String?
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+  pushes           ColiblyLeadPush[]
+
+  @@map("colibly_integrations")
+}
+
+// Un envío por (integración, chat): el @@unique es lo que garantiza que un
+// lead nunca se manda dos veces aunque lo recalifiquen o corran dos ticks.
+// status: PENDING | SENT | FAILED. Los pasos ya hechos (contacto, nota,
+// mensaje) quedan guardados para que un reintento no los repita.
+model ColiblyLeadPush {
+  id               String             @id @default(cuid())
+  integrationId    String
+  integration      ColiblyIntegration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  chatId           String
+  chat             WAChat             @relation(fields: [chatId], references: [id], onDelete: Cascade)
+  scorerId         String?
+  label            String
+  score            Int
+  phone            String
+  status           String             @default("PENDING")
+  attempts         Int                @default(0)
+  retryable        Boolean            @default(true)
+  coliblyContactId String?
+  coliblyNoteId    String?
+  coliblyMessageId String?
+  error            String?
+  sentAt           DateTime?
+  createdAt        DateTime           @default(now()) @map("created_at")
+  updatedAt        DateTime           @updatedAt @map("updated_at")
+
+  @@unique([integrationId, chatId])
+  @@index([integrationId, status])
+  @@index([integrationId, createdAt])
+  @@map("colibly_lead_pushes")
 }
