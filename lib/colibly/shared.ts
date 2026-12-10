@@ -44,10 +44,37 @@ export interface TemplateValueMapping {
 
 export type TemplateValues = Record<string, TemplateValueMapping>;
 
-export const RECIPIENT_MODES = [
-  { value: "lead", label: "Al lead (desde el número de Colibly)" },
+/** Números con plantillas (api / coexistence): se le puede escribir primero a un teléfono. */
+export const RECIPIENT_MODES_TEMPLATE = [
+  { value: "lead", label: "Al lead (plantilla desde el número de Colibly)" },
   { value: "fixed", label: "A un número fijo (aviso interno al vendedor)" },
 ] as const;
+
+/** Números por QR: sin plantillas, solo texto a una conversación que ya exista. */
+export const RECIPIENT_MODES_QR = [
+  { value: "conversation", label: "A un grupo o chat que ya existe en Colibly" },
+  { value: "lead", label: "Al lead, solo si ya tiene conversación con ese número" },
+] as const;
+
+export type RecipientMode = "lead" | "fixed" | "conversation";
+
+export const isQrChannel = (kind: string | null | undefined) => kind === "qr";
+
+/** Variables del texto libre (QR): {lead_name}, {summary}, … — todas menos "fixed". */
+export const TEXT_VARIABLES = VALUE_SOURCES.filter((s) => s.value !== "fixed");
+
+export const DEFAULT_MESSAGE_TEXT = [
+  "Nuevo lead de WAB: {label} ({score}/100)",
+  "Nombre: {lead_name}",
+  "Teléfono: {phone}",
+  "Producto: {producto_interes}",
+  "Necesidad: {necesidad_principal}",
+  "Resumen: {summary}",
+  "Próximos pasos: {proximos_pasos}",
+  "Chat: {public_link}",
+].join("\n");
+
+export const MESSAGE_TEXT_MAX = 4000;
 
 /**
  * Teléfono en el formato que Colibly espera (+52…). Los wa_id de México a

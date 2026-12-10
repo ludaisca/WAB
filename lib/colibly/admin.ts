@@ -2,6 +2,8 @@
 import { NextResponse } from "next/server";
 import type { ColiblyIntegration } from "@prisma/client";
 import { auth } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { decrypt } from "@/lib/crypto";
 import { ColiblyError } from "./client";
 
 export const MASK = "••••••••";
@@ -23,23 +25,29 @@ export function serializeIntegration(i: ColiblyIntegration | null) {
     organizationName: i.organizationName,
     channelId: i.channelId,
     channelName: i.channelName,
+    channelKind: i.channelKind,
     recipientMode: i.recipientMode,
     fixedPhone: i.fixedPhone,
-    sendMessage: i.sendMessage,
+    conversationId: i.conversationId,
+    conversationName: i.conversationName,
+    messageText: i.messageText,
     templateName: i.templateName,
     templateLanguage: i.templateLanguage,
     templateValues: i.templateValues ?? {},
     labels: i.labels,
     accountIds: i.accountIds,
     scorerIds: i.scorerIds,
-    tags: i.tags,
-    stageId: i.stageId,
-    addNote: i.addNote,
     activatedAt: i.activatedAt?.toISOString() ?? null,
     includeExisting: i.includeExisting,
     lastRunAt: i.lastRunAt?.toISOString() ?? null,
     lastError: i.lastError,
   };
+}
+
+/** Llave guardada (descifrada) o null si aún no hay. */
+export async function savedApiKey(userId: string): Promise<string | null> {
+  const saved = await prisma.coliblyIntegration.findUnique({ where: { userId }, select: { apiKey: true } });
+  return saved?.apiKey ? decrypt(saved.apiKey) : null;
 }
 
 export function coliblyErrorResponse(err: unknown) {

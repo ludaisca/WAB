@@ -1,8 +1,10 @@
 // Envío de leads calificados a Colibly. Lo corre el worker colibly-push
 // (tick cada 5 min + "Ejecutar ahora" desde /configuracion/colibly).
 //
-// Por cada lead: contacto en Colibly (con etiquetas/etapa) → nota interna con
-// el análisis del calificador → plantilla de WhatsApp. Cada paso ya hecho se
+// Colibly es solo el mensajero: por cada lead se manda un WhatsApp desde un
+// número de Colibly — plantilla desde un número con API, o texto desde un
+// número por QR a una conversación que ya exista (grupo, chat del vendedor o
+// chat previo con el lead). No se crean contactos, etiquetas ni notas allá. Cada paso ya hecho se
 // guarda en ColiblyLeadPush, así un reintento retoma donde se quedó y nunca
 // repite la nota ni el mensaje (el mensaje además lleva Idempotency-Key).
 import { Prisma, type ColiblyIntegration, type ColiblyLeadPush } from "@prisma/client";
@@ -12,9 +14,12 @@ import { getUserAccountIds } from "@/lib/shared-accounts";
 import { formatLeadId } from "@/lib/whatsapp/lead-id";
 import { isFallbackName } from "@/lib/whatsapp/contact-name";
 import { ensurePublicChatToken, publicChatUrl } from "@/lib/whatsapp/chat-public-link";
-import { ColiblyError, colibly, upsertColiblyContact } from "./client";
+import { ColiblyError, colibly } from "./client";
 import {
   LABEL_TEXT,
+  MESSAGE_TEXT_MAX,
+  TEXT_VARIABLES,
+  isQrChannel,
   sanitizeTemplateParam,
   toColiblyPhone,
   type TemplateValues,
@@ -116,50 +121,113 @@ export async function buildTemplateValues(mapping: TemplateValues | null, lead: 
   return out;
 }
 
-function line(label: string, value: string): string | null {
-  return value ? `${label}: ${value}` : null;
-}
-
-export async function buildNote(lead: LeadData): Promise<string> {
-  const d = lead.details;
-  const lines: (string | null)[] = [
-    "Lead calificado enviado desde WAB",
-    `Cuenta: ${lead.accountName}`,
-    line("ID de lead", lead.leadId),
-    `Calificación: ${LABEL_TEXT[lead.label] ?? lead.label} (${lead.score}/100) · ${lead.scorerName}`,
-    "",
-    `Resumen: ${lead.summary}`,
-    line("Necesidad", str(d.necesidad_principal)),
-    line("Producto de interés", str(d.producto_interes)),
-    line("Presupuesto", str(d.presupuesto)),
-    line("Urgencia", str(d.urgencia)),
-    line("Señales de compra", str(d.senales_compra)),
-    line("Objeciones/dudas", str(d.objeciones_dudas)),
-    line("Próximos pasos", str(d.proximos_pasos)),
-    "",
-    `Conversación: ${publicChatUrl(await ensurePublicChatToken(lead.chatId))}`,
-  ];
-  return lines.filter((l): l is string => l !== null).join("\n").slice(0, 4000);
-}
-
-/** Destino del mensaje según la configuración; null = no hay a quién mandar. */
-function recipientFor(integration: ColiblyIntegration, lead: LeadData): string | null {
-  if (integration.recipientMode === "fixed") {
-    return integration.fixedPhone ? toColiblyPhone(integration.fixedPhone) : null;
+/**
+ * Texto libre (números por QR) con variables {lead_name}, {summary}, etc.
+ * Una línea cuyas variables vienen todas vacías se omite, para no mandar
+ * "Presupuesto: " sin dato. Las llaves desconocidas se dejan tal cual.
+ */
+export async function renderMessageText(template: string, lead: LeadData): Promise<string> {
+  const cache = new Map<string, string>();
+  const valueOf = async (key: string) => {
+    if (!cache.has(key)) cache.set(key, (await resolveValue(key, lead, "")).trim());
+    return cache.get(key)!;
+  };
+  const known = new Set<string>(TEXT_VARIABLES.map((v) => v.value));
+  const out: string[] = [];
+  for (const raw of template.split(/\r?\n/)) {
+    const keys = [...raw.matchAll(/\{([a-z_]+)\}/g)].map((m) => m[1]).filter((k) => known.has(k));
+    if (keys.length === 0) {
+      out.push(raw);
+      continue;
+    }
+    // En serie: public_link genera el token del chat y no debe correr dos veces a la vez.
+    const values: string[] = [];
+    for (const k of keys) values.push(await valueOf(k));
+    if (values.every((v) => !v)) continue;
+    let line = raw;
+    for (const k of new Set(keys)) line = line.split(`{${k}}`).join(cache.get(k) || "-");
+    out.push(line);
   }
-  return lead.phone;
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, MESSAGE_TEXT_MAX);
 }
 
 /** Valida que la configuración alcance para enviar. Devuelve el motivo si no. */
 export function configProblem(integration: ColiblyIntegration): string | null {
   if (!integration.apiKey) return "Falta la llave de API de Colibly";
   if (integration.labels.length === 0) return "No hay calificaciones seleccionadas";
-  if (integration.sendMessage) {
-    if (!integration.channelId) return "Falta elegir el número de Colibly";
+  if (!integration.channelId) return "Falta elegir el número de Colibly";
+  if (isQrChannel(integration.channelKind)) {
+    if (!integration.messageText?.trim()) return "Falta el texto del mensaje";
+    if (integration.recipientMode === "fixed") return "Un número por QR no puede escribirle primero a un teléfono: elige un grupo o chat existente";
+    if (integration.recipientMode === "conversation" && !integration.conversationId) return "Falta elegir el grupo o chat de destino";
+  } else {
     if (!integration.templateName) return "Falta elegir la plantilla";
     if (integration.recipientMode === "fixed" && !integration.fixedPhone) return "Falta el número fijo de destino";
+    if (integration.recipientMode === "conversation") return "Elige un destinatario válido para este número";
   }
   return null;
+}
+
+/**
+ * Conversación del lead en el número por QR. Por QR no se puede abrir una
+ * conversación nueva, así que si el lead nunca habló con ese número no hay
+ * a dónde mandarle (falla definitiva, sin reintento automático).
+ */
+async function leadConversationId(apiKey: string, channelId: string, phone: string): Promise<string> {
+  const contact = await colibly.findContactByPhone(apiKey, phone);
+  const conv = contact ? (await colibly.conversations(apiKey, { channelId, contactId: contact.id, limit: 1 })).data[0] : null;
+  if (!conv) {
+    throw new ColiblyError(
+      "El lead no tiene conversación con ese número de Colibly (por QR no se le puede escribir primero)",
+      422,
+      "no_conversation",
+      null,
+    );
+  }
+  return conv.id;
+}
+
+/** Manda el mensaje configurado (plantilla o texto por QR). Devuelve el id del mensaje. */
+export async function sendConfiguredMessage(
+  apiKey: string,
+  integration: ColiblyIntegration,
+  lead: LeadData,
+  idempotencyKey?: string,
+  override?: { phone?: string; conversationId?: string },
+): Promise<string> {
+  const channelId = integration.channelId;
+  if (!channelId) throw new ColiblyError("Falta elegir el número de Colibly", 400, "invalid_config", null);
+
+  if (isQrChannel(integration.channelKind)) {
+    let conversationId = override?.conversationId ?? null;
+    if (!conversationId) {
+      if (integration.recipientMode === "conversation") conversationId = integration.conversationId;
+      else if (integration.recipientMode === "lead") conversationId = await leadConversationId(apiKey, channelId, lead.phone);
+    }
+    const text = await renderMessageText(integration.messageText ?? "", lead);
+    if (!conversationId || !text) throw new ColiblyError("Configuración de mensaje incompleta", 400, "invalid_config", null);
+    const msg = await colibly.sendText(apiKey, { conversationId, text }, idempotencyKey);
+    return msg.id;
+  }
+
+  const to = override?.phone
+    ?? (integration.recipientMode === "fixed"
+      ? (integration.fixedPhone ? toColiblyPhone(integration.fixedPhone) : null)
+      : lead.phone);
+  if (!to || !integration.templateName) {
+    throw new ColiblyError("Configuración de mensaje incompleta", 400, "invalid_config", null);
+  }
+  const values = await buildTemplateValues(integration.templateValues as TemplateValues | null, lead);
+  const msg = await colibly.sendTemplate(
+    apiKey,
+    {
+      channelId,
+      to,
+      template: { name: integration.templateName, language: integration.templateLanguage || undefined, values },
+    },
+    idempotencyKey,
+  );
+  return msg.id;
 }
 
 /** Ejecuta los pasos pendientes de un envío. Lanza ColiblyError si algo falla. */
@@ -169,42 +237,9 @@ async function runPush(
   push: ColiblyLeadPush,
   lead: LeadData,
 ): Promise<void> {
-  let contactId = push.coliblyContactId;
-  if (!contactId) {
-    contactId = await upsertColiblyContact(
-      apiKey,
-      { phone: lead.phone, name: lead.leadName || null, tags: integration.tags, stageId: integration.stageId },
-      `wab-${push.id}-contact`,
-    );
-    await prisma.coliblyLeadPush.update({ where: { id: push.id }, data: { coliblyContactId: contactId } });
-  }
-
-  if (integration.addNote && !push.coliblyNoteId) {
-    const note = await colibly.addNote(apiKey, contactId, await buildNote(lead));
-    await prisma.coliblyLeadPush.update({ where: { id: push.id }, data: { coliblyNoteId: note.id } });
-  }
-
-  if (integration.sendMessage && !push.coliblyMessageId) {
-    const to = recipientFor(integration, lead);
-    if (!to || !integration.channelId || !integration.templateName) {
-      throw new ColiblyError("Configuración de mensaje incompleta", 400, "invalid_config", null);
-    }
-    const values = await buildTemplateValues(integration.templateValues as TemplateValues | null, lead);
-    const msg = await colibly.sendTemplate(
-      apiKey,
-      {
-        channelId: integration.channelId,
-        to,
-        template: {
-          name: integration.templateName,
-          language: integration.templateLanguage || undefined,
-          values,
-        },
-      },
-      `wab-${push.id}-message`,
-    );
-    await prisma.coliblyLeadPush.update({ where: { id: push.id }, data: { coliblyMessageId: msg.id } });
-  }
+  if (push.coliblyMessageId) return;
+  const messageId = await sendConfiguredMessage(apiKey, integration, lead, `wab-${push.id}-message`);
+  await prisma.coliblyLeadPush.update({ where: { id: push.id }, data: { coliblyMessageId: messageId } });
 }
 
 function describeError(err: unknown): string {

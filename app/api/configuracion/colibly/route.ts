@@ -6,7 +6,7 @@ import { encrypt } from "@/lib/crypto";
 import { getUserAccountIds } from "@/lib/shared-accounts";
 import { colibly } from "@/lib/colibly/client";
 import { configProblem } from "@/lib/colibly/push";
-import { COLIBLY_LABELS, VALUE_SOURCES } from "@/lib/colibly/shared";
+import { COLIBLY_LABELS, MESSAGE_TEXT_MAX, VALUE_SOURCES } from "@/lib/colibly/shared";
 import { MASK, coliblyErrorResponse, requireAdmin, serializeIntegration } from "@/lib/colibly/admin";
 
 async function stats(integrationId: string | undefined) {
@@ -40,9 +40,12 @@ const patchSchema = z.object({
   apiKey: z.string().trim().max(200).optional(),
   channelId: z.string().max(64).nullable().optional(),
   channelName: z.string().max(200).nullable().optional(),
-  recipientMode: z.enum(["lead", "fixed"]).optional(),
+  channelKind: z.string().max(30).nullable().optional(),
+  recipientMode: z.enum(["lead", "fixed", "conversation"]).optional(),
   fixedPhone: z.string().trim().max(30).nullable().optional(),
-  sendMessage: z.boolean().optional(),
+  conversationId: z.string().max(64).nullable().optional(),
+  conversationName: z.string().max(200).nullable().optional(),
+  messageText: z.string().max(MESSAGE_TEXT_MAX).nullable().optional(),
   templateName: z.string().max(512).nullable().optional(),
   templateLanguage: z.string().max(15).nullable().optional(),
   templateValues: z
@@ -51,9 +54,6 @@ const patchSchema = z.object({
   labels: z.array(z.enum(labelValues)).max(5).optional(),
   accountIds: z.array(z.string()).max(200).optional(),
   scorerIds: z.array(z.string()).max(200).optional(),
-  tags: z.array(z.string().trim().min(1).max(40)).max(20).optional(),
-  stageId: z.string().max(64).nullable().optional(),
-  addNote: z.boolean().optional(),
   includeExisting: z.boolean().optional(),
 });
 
@@ -70,8 +70,8 @@ async function handlePATCH(req: Request) {
     const data: Record<string, unknown> = {};
 
     for (const key of [
-      "channelId", "channelName", "recipientMode", "sendMessage", "templateName", "templateLanguage",
-      "templateValues", "labels", "tags", "stageId", "addNote", "includeExisting",
+      "channelId", "channelName", "channelKind", "recipientMode", "conversationId", "conversationName",
+      "messageText", "templateName", "templateLanguage", "templateValues", "labels", "includeExisting",
     ] as const) {
       if (body[key] !== undefined) data[key] = body[key];
     }

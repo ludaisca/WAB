@@ -1349,24 +1349,31 @@ model ColiblyIntegration {
   enabled          Boolean   @default(false)
   apiKey           String?
   organizationName String?
-  // Número de Colibly desde el que sale la plantilla.
+  // Número de Colibly desde el que sale el mensaje. channelKind viene de
+  // GET /channels: "api" | "coexistence" mandan plantilla; "qr" manda texto
+  // libre, pero solo a una conversación que ya exista en Colibly (por QR no
+  // se le puede escribir primero a un teléfono).
   channelId        String?
   channelName      String?
-  // "lead" = la plantilla le llega al lead; "fixed" = le llega a fixedPhone
-  // (aviso interno a un vendedor). El contacto en Colibly siempre es el lead.
+  channelKind      String?
+  // "lead" = el mensaje le llega al lead (con QR, solo si ya tiene conversación
+  // con ese número); "fixed" = plantilla a fixedPhone (solo números con
+  // plantillas); "conversation" = texto a un grupo o chat existente
+  // (conversationId, solo QR). Colibly es solo el mensajero: WAB no crea
+  // contactos, etiquetas, notas ni toca embudos allá.
   recipientMode    String    @default("lead")
   fixedPhone       String?
-  sendMessage      Boolean   @default(true)
+  conversationId   String?
+  conversationName String?
   templateName     String?
   templateLanguage String?
-  // { "<key de campo de la plantilla>": { source, text? } } — ver lib/colibly/lead-values.ts
+  // { "<key de campo de la plantilla>": { source, text? } } — ver lib/colibly/shared.ts
   templateValues   Json?
+  // Texto para números por QR, con variables {lead_name}, {summary}, etc.
+  messageText      String?   @db.Text
   labels           String[]  @default(["oportunidad", "prioridad_alta"])
   accountIds       String[]  @default([]) // vacío = todas las cuentas del admin
   scorerIds        String[]  @default([]) // vacío = todos los calificadores
-  tags             String[]  @default(["WAB"])
-  stageId          String?
-  addNote          Boolean   @default(true)
   // Solo se envían calificaciones posteriores a este momento (se fija al
   // encender), salvo includeExisting.
   activatedAt      DateTime?
@@ -1382,8 +1389,8 @@ model ColiblyIntegration {
 
 // Un envío por (integración, chat): el @@unique es lo que garantiza que un
 // lead nunca se manda dos veces aunque lo recalifiquen o corran dos ticks.
-// status: PENDING | SENT | FAILED. Los pasos ya hechos (contacto, nota,
-// mensaje) quedan guardados para que un reintento no los repita.
+// status: PENDING | SENT | FAILED. coliblyMessageId se guarda al enviar, así
+// un reintento nunca repite el mensaje (además lleva Idempotency-Key).
 model ColiblyLeadPush {
   id               String             @id @default(cuid())
   integrationId    String
@@ -1397,8 +1404,6 @@ model ColiblyLeadPush {
   status           String             @default("PENDING")
   attempts         Int                @default(0)
   retryable        Boolean            @default(true)
-  coliblyContactId String?
-  coliblyNoteId    String?
   coliblyMessageId String?
   error            String?
   sentAt           DateTime?

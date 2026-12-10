@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, PlugZap, Play, RefreshCw, RotateCcw, Save, Send } from "lucide-react";
 import { Card, CardBody, CardFooter, CardTitle } from "@/app/components/ui/card";
@@ -9,6 +9,8 @@ import { Badge } from "@/app/components/ui/badge";
 import { Banner } from "@/app/components/ui/banner";
 import { Select } from "@/app/components/ui/select";
 import { Input } from "@/app/components/ui/input";
+import { Textarea } from "@/app/components/ui/textarea";
+import { SearchableSelect } from "@/app/components/ui/searchable-select";
 import { PasswordInput } from "@/app/components/ui/password-input";
 import { Checkbox } from "@/app/components/ui/checkbox";
 import { Switch } from "@/app/components/ui/switch";
@@ -24,12 +26,18 @@ import { formatDateTime } from "@/lib/timezone";
 import {
   COLIBLY_LABELS,
   LABEL_TEXT,
-  RECIPIENT_MODES,
+  DEFAULT_MESSAGE_TEXT,
+  MESSAGE_TEXT_MAX,
+  RECIPIENT_MODES_QR,
+  RECIPIENT_MODES_TEMPLATE,
+  TEXT_VARIABLES,
   VALUE_SOURCES,
+  isQrChannel,
+  type RecipientMode,
   type TemplateValues,
   type ValueSource,
 } from "@/lib/colibly/shared";
-import type { ColiblyChannel, ColiblyPipeline, ColiblyTemplate } from "@/lib/colibly/client";
+import type { ColiblyChannel, ColiblyTemplate } from "@/lib/colibly/client";
 
 interface Integration {
   enabled: boolean;
@@ -38,22 +46,28 @@ interface Integration {
   organizationName: string | null;
   channelId: string | null;
   channelName: string | null;
-  recipientMode: "lead" | "fixed";
+  channelKind: string | null;
+  recipientMode: RecipientMode;
   fixedPhone: string | null;
-  sendMessage: boolean;
+  conversationId: string | null;
+  conversationName: string | null;
+  messageText: string | null;
   templateName: string | null;
   templateLanguage: string | null;
   templateValues: TemplateValues;
   labels: string[];
   accountIds: string[];
   scorerIds: string[];
-  tags: string[];
-  stageId: string | null;
-  addNote: boolean;
   activatedAt: string | null;
   includeExisting: boolean;
   lastRunAt: string | null;
   lastError: string | null;
+}
+
+interface ConversationOption {
+  id: string;
+  label: string;
+  isGroup: boolean;
 }
 
 interface Catalog {
@@ -63,7 +77,6 @@ interface Catalog {
   missingScopes: string[];
   channels: ColiblyChannel[];
   templates: ColiblyTemplate[];
-  pipelines: ColiblyPipeline[];
 }
 
 interface PushRow {
@@ -93,18 +106,18 @@ const DEFAULTS: Integration = {
   organizationName: null,
   channelId: null,
   channelName: null,
+  channelKind: null,
   recipientMode: "lead",
   fixedPhone: null,
-  sendMessage: true,
+  conversationId: null,
+  conversationName: null,
+  messageText: null,
   templateName: null,
   templateLanguage: null,
   templateValues: {},
   labels: ["oportunidad", "prioridad_alta"],
   accountIds: [],
   scorerIds: [],
-  tags: ["WAB"],
-  stageId: null,
-  addNote: true,
   activatedAt: null,
   includeExisting: false,
   lastRunAt: null,
@@ -116,6 +129,8 @@ const STATUS_BADGE: Record<PushRow["status"], { tone: "success" | "danger" | "wa
   FAILED: { tone: "danger", text: "Error" },
   PENDING: { tone: "warning", text: "Pendiente" },
 };
+
+const KIND_TEXT: Record<string, string> = { api: "API", coexistence: "API + app", qr: "QR" };
 
 function templateKey(t: Pick<ColiblyTemplate, "name" | "language">) {
   return `${t.name}::${t.language}`;
@@ -140,7 +155,6 @@ export function ColiblyView() {
   const [saved, setSaved] = useState<Integration | null>(null);
   const [stats, setStats] = useState<Stats>({ SENT: 0, FAILED: 0, PENDING: 0 });
   const [apiKeyInput, setApiKeyInput] = useState("");
-  const [tagsInput, setTagsInput] = useState("WAB");
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
@@ -148,6 +162,11 @@ export function ColiblyView() {
   const [toggling, setToggling] = useState(false);
   const [running, setRunning] = useState(false);
   const [testPhone, setTestPhone] = useState("");
+  const [testConversationId, setTestConversationId] = useState("");
+  const [conversations, setConversations] = useState<ConversationOption[]>([]);
+  const [conversationsLoading, setConversationsLoading] = useState(false);
+  const [conversationsError, setConversationsError] = useState<string | null>(null);
+  const messageRef = useRef<HTMLTextAreaElement>(null);
   const [testing, setTesting] = useState(false);
   const [accounts, setAccounts] = useState<{ value: string; label: string }[]>([]);
   const [scorers, setScorers] = useState<{ value: string; label: string }[]>([]);
@@ -163,7 +182,6 @@ export function ColiblyView() {
     const value = i ?? DEFAULTS;
     setForm(value);
     setSaved(i);
-    setTagsInput(value.tags.join(", "));
     setApiKeyInput(value.apiKey ?? "");
     if (s) setStats(s);
   }, []);
@@ -178,6 +196,22 @@ export function ColiblyView() {
     const data = await jsonOrThrow<Catalog>(res);
     setCatalog(data);
     return data;
+  }, []);
+
+  const loadConversations = useCallback(async (channelId: string) => {
+    setConversationsLoading(true);
+    setConversationsError(null);
+    try {
+      const data = await jsonOrThrow<{ items: ConversationOption[]; truncated: boolean }>(
+        await fetch(`/api/configuracion/colibly/conversations?channelId=${encodeURIComponent(channelId)}`),
+      );
+      setConversations(data.items);
+    } catch (err) {
+      setConversations([]);
+      setConversationsError(err instanceof Error ? err.message : "No se pudieron cargar las conversaciones");
+    } finally {
+      setConversationsLoading(false);
+    }
   }, []);
 
   // Sin setState síncrono al inicio: se llama desde un efecto (regla
@@ -211,18 +245,26 @@ export function ColiblyView() {
         setScorers((Array.isArray(sc) ? sc : []).map((s: { id: string; name: string }) => ({ value: s.id, label: s.name })));
         if (cfg.integration?.hasApiKey) {
           await loadCatalog().catch((err) => setCatalogError(err instanceof Error ? err.message : "No se pudo consultar Colibly"));
+          if (cfg.integration.channelId && isQrChannel(cfg.integration.channelKind)) {
+            void loadConversations(cfg.integration.channelId);
+          }
         }
       })
       .catch((err) => toastError(err instanceof Error ? err.message : "Error al cargar la configuración"))
       .finally(() => setLoading(false));
-  }, [applyIntegration, loadCatalog, toastError]);
+  }, [applyIntegration, loadCatalog, loadConversations, toastError]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch al montar y al cambiar página/filtro; loadPushes también se usa para refrescar a mano
     void loadPushes();
   }, [loadPushes]);
 
-  const templateChannels = useMemo(() => (catalog?.channels ?? []).filter((c) => c.templates), [catalog]);
+  const channels = catalog?.channels ?? [];
+  const qr = isQrChannel(form.channelKind);
+  const conversationOptions = useMemo(
+    () => conversations.map((c) => ({ value: c.id, label: c.label })),
+    [conversations],
+  );
   const channelTemplates = useMemo(
     () => (catalog?.templates ?? []).filter((t) => !form.channelId || t.channelIds.includes(form.channelId)),
     [catalog, form.channelId],
@@ -266,16 +308,44 @@ export function ColiblyView() {
   }
 
   function pickChannel(channelId: string) {
-    const ch = templateChannels.find((c) => c.id === channelId);
+    const ch = channels.find((c) => c.id === channelId);
+    const kind = ch?.kind ?? null;
     setForm((f) => {
       const keep = (catalog?.templates ?? []).some((t) => t.name === f.templateName && t.channelIds.includes(channelId));
+      const kindChanged = isQrChannel(kind) !== isQrChannel(f.channelKind);
       return {
         ...f,
         channelId: channelId || null,
         channelName: ch ? `${ch.name} (${ch.phone})` : null,
+        channelKind: kind,
+        // Las conversaciones son por número: al cambiar de número ya no aplican.
+        conversationId: null,
+        conversationName: null,
+        ...(kindChanged ? { recipientMode: isQrChannel(kind) ? "conversation" : "lead" } : {}),
+        ...(isQrChannel(kind) && !f.messageText ? { messageText: DEFAULT_MESSAGE_TEXT } : {}),
         ...(keep ? {} : { templateName: null, templateLanguage: null, templateValues: {} }),
       };
     });
+    setConversations([]);
+    setTestConversationId("");
+    if (channelId && isQrChannel(kind)) void loadConversations(channelId);
+  }
+
+  function pickConversation(id: string) {
+    const c = conversations.find((x) => x.id === id);
+    setForm((f) => ({ ...f, conversationId: id || null, conversationName: c?.label ?? null }));
+  }
+
+  function insertVariable(key: string) {
+    const token = `{${key}}`;
+    const el = messageRef.current;
+    setForm((f) => {
+      const text = f.messageText ?? "";
+      const start = el?.selectionStart ?? text.length;
+      const end = el?.selectionEnd ?? text.length;
+      return { ...f, messageText: text.slice(0, start) + token + text.slice(end) };
+    });
+    requestAnimationFrame(() => el?.focus());
   }
 
   function pickTemplate(value: string) {
@@ -298,8 +368,7 @@ export function ColiblyView() {
   async function save() {
     setSaving(true);
     try {
-      const tags = tagsInput.split(",").map((t) => t.trim()).filter(Boolean);
-      const fields = selectedTemplate?.fields ?? [];
+      const fields = qr ? [] : (selectedTemplate?.fields ?? []);
       const data = await jsonOrThrow<{ integration: Integration; stats: Stats }>(
         await fetch("/api/configuracion/colibly", {
           method: "PATCH",
@@ -307,18 +376,18 @@ export function ColiblyView() {
           body: JSON.stringify({
             channelId: form.channelId,
             channelName: form.channelName,
+            channelKind: form.channelKind,
             recipientMode: form.recipientMode,
             fixedPhone: form.fixedPhone,
-            sendMessage: form.sendMessage,
+            conversationId: form.conversationId,
+            conversationName: form.conversationName,
+            messageText: form.messageText,
             templateName: form.templateName,
             templateLanguage: form.templateLanguage,
             templateValues: Object.fromEntries(fields.map((f) => [f.key, form.templateValues[f.key] ?? { source: "fixed", text: "" }])),
             labels: form.labels,
             accountIds: form.accountIds,
             scorerIds: form.scorerIds,
-            tags,
-            stageId: form.stageId,
-            addNote: form.addNote,
             includeExisting: form.includeExisting,
           }),
         }),
@@ -374,7 +443,9 @@ export function ColiblyView() {
         await fetch("/api/configuracion/colibly/test-send", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ phone: testPhone }),
+          body: JSON.stringify(
+            isQrChannel(saved?.channelKind) ? { conversationId: testConversationId || saved?.conversationId } : { phone: testPhone },
+          ),
         }),
       );
       success(`Prueba enviada con los datos de ${data.sampleLead}`);
@@ -467,7 +538,7 @@ export function ColiblyView() {
 
       <PageHeader
         title="Envío de leads a Colibly"
-        description="Cuando un calificador deja un chat en oportunidad o prioridad alta, WAB lo da de alta en Colibly y le manda una plantilla de WhatsApp desde ahí. Cada chat se envía una sola vez."
+        description="Cuando un calificador deja un chat en oportunidad o prioridad alta, WAB manda un WhatsApp desde un número de Colibly: un aviso por QR a un grupo o chat de tu equipo, o una plantilla al lead. Colibly solo se usa como mensajero. Cada chat se envía una sola vez."
       />
 
       {/* Estado */}
@@ -598,80 +669,124 @@ export function ColiblyView() {
             </CardBody>
           </Card>
 
-          {/* Contacto en Colibly */}
-          <Card>
-            <CardBody className="space-y-5">
-              <CardTitle>Contacto en Colibly</CardTitle>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <FormField label="Etiquetas" hint="Separadas por coma. Una etiqueta puede disparar automatizaciones en Colibly.">
-                  {(id, describedBy) => (
-                    <Input id={id} aria-describedby={describedBy} value={tagsInput} onChange={(e) => setTagsInput(e.target.value)} placeholder="WAB, Oportunidad" />
-                  )}
-                </FormField>
-                <FormField label="Etapa del embudo" hint="Opcional. Mueve al contacto a esta etapa.">
-                  {(id, describedBy) => (
-                    <Select id={id} aria-describedby={describedBy} value={form.stageId ?? ""} onChange={(e) => set("stageId", e.target.value || null)}>
-                      <option value="">Sin cambiar</option>
-                      {catalog.pipelines.map((p) => (
-                        <optgroup key={p.id} label={p.name}>
-                          {p.stages.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.name}
-                            </option>
-                          ))}
-                        </optgroup>
-                      ))}
-                    </Select>
-                  )}
-                </FormField>
-              </div>
-              <Checkbox
-                label="Agregar nota interna con el análisis del calificador"
-                description="Resumen, producto de interés, presupuesto, objeciones, próximos pasos y link a la conversación. El lead no la ve."
-                checked={form.addNote}
-                onChange={(v) => set("addNote", v)}
-              />
-            </CardBody>
-          </Card>
-
           {/* Mensaje */}
           <Card>
             <CardBody className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <CardTitle>Mensaje de WhatsApp</CardTitle>
-                <Switch checked={form.sendMessage} onCheckedChange={(v) => set("sendMessage", v)} label="Enviar plantilla" />
-              </div>
+              <CardTitle>Mensaje de WhatsApp</CardTitle>
+              <FormField label="Número de Colibly que envía">
+                {(id) => (
+                  <Select id={id} value={form.channelId ?? ""} onChange={(e) => pickChannel(e.target.value)}>
+                    <option value="">Elige un número</option>
+                    {channels.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} · {c.phone} · {KIND_TEXT[c.kind] ?? c.kind}
+                        {c.status !== "active" ? ` (${c.status})` : ""}
+                      </option>
+                    ))}
+                  </Select>
+                )}
+              </FormField>
 
-              {form.sendMessage && (
+              {form.channelId && qr && (
+                <>
+                  <Banner tone="info">
+                    Por QR no hay plantillas ni ventana de 24 horas, pero tampoco se le puede escribir primero a nadie:
+                    el mensaje solo llega a un grupo o chat que ya exista en Colibly con este número. Para grupos, el
+                    número debe tener los grupos encendidos en Colibly.
+                  </Banner>
+                  <FormField label="Destinatario">
+                    {(id) => (
+                      <Select id={id} value={form.recipientMode} onChange={(e) => set("recipientMode", e.target.value as RecipientMode)}>
+                        {RECIPIENT_MODES_QR.map((m) => (
+                          <option key={m.value} value={m.value}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </Select>
+                    )}
+                  </FormField>
+                  {form.recipientMode === "lead" && (
+                    <Banner tone="warning">
+                      Si el lead nunca le ha escrito a este número de Colibly, su envío queda con error y no se reintenta.
+                    </Banner>
+                  )}
+                  {form.recipientMode === "conversation" && (
+                    <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                      <FormField
+                        label="Grupo o chat"
+                        hint="Las 300 conversaciones más recientes de este número, grupos primero."
+                        className="flex-1"
+                      >
+                        {(id) => (
+                          <SearchableSelect
+                            id={id}
+                            options={
+                              form.conversationId && !conversations.some((c) => c.id === form.conversationId)
+                                ? [{ value: form.conversationId, label: form.conversationName ?? form.conversationId }, ...conversationOptions]
+                                : conversationOptions
+                            }
+                            value={form.conversationId ?? ""}
+                            onChange={pickConversation}
+                            placeholder={conversationsLoading ? "Cargando…" : "Elige un grupo o chat"}
+                            searchPlaceholder="Buscar por nombre o teléfono"
+                            disabled={conversationsLoading}
+                          />
+                        )}
+                      </FormField>
+                      <Button
+                        variant="ghost"
+                        icon={RefreshCw}
+                        onClick={() => form.channelId && void loadConversations(form.channelId)}
+                        loading={conversationsLoading}
+                        aria-label="Recargar conversaciones"
+                      />
+                    </div>
+                  )}
+                  {conversationsError && <Banner tone="danger">{conversationsError}</Banner>}
+
+                  <FormField
+                    label="Texto del mensaje"
+                    hint={`Toca una variable para insertarla. Una línea cuyas variables vienen vacías no se manda. Máx. ${MESSAGE_TEXT_MAX} caracteres.`}
+                  >
+                    {(id, describedBy) => (
+                      <Textarea
+                        id={id}
+                        ref={messageRef}
+                        aria-describedby={describedBy}
+                        rows={9}
+                        maxLength={MESSAGE_TEXT_MAX}
+                        value={form.messageText ?? ""}
+                        onChange={(e) => set("messageText", e.target.value)}
+                        className="font-mono text-sm"
+                      />
+                    )}
+                  </FormField>
+                  <div className="flex flex-wrap gap-1.5">
+                    {TEXT_VARIABLES.map((v) => (
+                      <Button key={v.value} variant="secondary" size="sm" onClick={() => insertVariable(v.value)} title={v.label}>
+                        {`{${v.value}}`}
+                      </Button>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {form.channelId && !qr && (
                 <>
                   <Banner tone="info">
                     El lead nunca le ha escrito a ese número de Colibly, así que solo se le puede mandar una plantilla aprobada por Meta.
                   </Banner>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <FormField label="Número de Colibly que envía">
-                      {(id) => (
-                        <Select id={id} value={form.channelId ?? ""} onChange={(e) => pickChannel(e.target.value)}>
-                          <option value="">Elige un número</option>
-                          {templateChannels.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name} · {c.phone}
-                            </option>
-                          ))}
-                        </Select>
-                      )}
-                    </FormField>
-                    <FormField label="Destinatario">
-                      {(id) => (
-                        <Select id={id} value={form.recipientMode} onChange={(e) => set("recipientMode", e.target.value as Integration["recipientMode"])}>
-                          {RECIPIENT_MODES.map((m) => (
-                            <option key={m.value} value={m.value}>
-                              {m.label}
-                            </option>
-                          ))}
-                        </Select>
-                      )}
-                    </FormField>
-                  </div>
+                  <FormField label="Destinatario">
+                    {(id) => (
+                      <Select id={id} value={form.recipientMode} onChange={(e) => set("recipientMode", e.target.value as RecipientMode)}>
+                        {RECIPIENT_MODES_TEMPLATE.map((m) => (
+                          <option key={m.value} value={m.value}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </Select>
+                    )}
+                  </FormField>
                   {form.recipientMode === "fixed" && (
                     <FormField label="Número fijo" hint="10 dígitos (México) o con lada internacional.">
                       {(id, describedBy) => (
@@ -750,17 +865,35 @@ export function ColiblyView() {
           </Card>
 
           {/* Prueba */}
-          {saved?.templateName && saved.sendMessage && (
+          {saved?.channelId && (isQrChannel(saved.channelKind) ? saved.messageText : saved.templateName) && (
             <Card>
               <CardBody className="space-y-4">
                 <CardTitle>Enviar una prueba</CardTitle>
                 <p className="text-sm text-muted-darker">
-                  Manda la plantilla guardada a tu número con los datos del lead calificado más reciente. No marca a ese lead como enviado.
+                  {isQrChannel(saved.channelKind)
+                    ? "Manda el texto guardado al grupo o chat que elijas, con los datos del lead calificado más reciente."
+                    : "Manda la plantilla guardada a tu número con los datos del lead calificado más reciente."}{" "}
+                  No marca a ese lead como enviado.
                 </p>
                 <div className="flex flex-col sm:flex-row sm:items-end gap-3">
-                  <FormField label="Tu número" className="flex-1">
-                    {(id) => <Input id={id} value={testPhone} onChange={(e) => setTestPhone(e.target.value)} inputMode="tel" placeholder="5512345678" />}
-                  </FormField>
+                  {isQrChannel(saved.channelKind) ? (
+                    <FormField label="Grupo o chat de prueba" className="flex-1">
+                      {(id) => (
+                        <SearchableSelect
+                          id={id}
+                          options={conversationOptions}
+                          value={testConversationId || saved.conversationId || ""}
+                          onChange={setTestConversationId}
+                          placeholder={conversationsLoading ? "Cargando…" : "Elige un grupo o chat"}
+                          searchPlaceholder="Buscar por nombre o teléfono"
+                        />
+                      )}
+                    </FormField>
+                  ) : (
+                    <FormField label="Tu número" className="flex-1">
+                      {(id) => <Input id={id} value={testPhone} onChange={(e) => setTestPhone(e.target.value)} inputMode="tel" placeholder="5512345678" />}
+                    </FormField>
+                  )}
                   <Button variant="secondary" icon={Send} onClick={testSend} loading={testing}>
                     Enviar prueba
                   </Button>

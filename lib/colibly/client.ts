@@ -110,11 +110,16 @@ export interface ColiblyTemplate {
   sendable: boolean;
 }
 
-export interface ColiblyPipeline {
+export interface ColiblyConversation {
   id: string;
-  name: string;
-  isDefault: boolean;
-  stages: { id: string; name: string; position: number; outcome: string }[];
+  contactId: string | null;
+  contact: { id: string; name: string | null; phone: string | null } | null;
+  channelId: string;
+  status: string;
+  lastMessageAt: string | null;
+  lastMessagePreview: string | null;
+  canSendText: boolean;
+  isGroup: boolean;
 }
 
 export interface ColiblyContact {
@@ -139,58 +144,36 @@ export const colibly = {
   templates: async (apiKey: string) =>
     (await request<{ data: ColiblyTemplate[] }>(apiKey, "GET", "/templates")).data,
 
-  pipelines: async (apiKey: string) =>
-    (await request<{ data: ColiblyPipeline[] }>(apiKey, "GET", "/pipelines")).data,
-
-  createContact: (
+  /** Una página de conversaciones (máx. 100), la de actividad más reciente primero. */
+  conversations: (
     apiKey: string,
-    body: { phone: string; name?: string | null; tags?: string[]; stageId?: string | null },
-    idempotencyKey?: string,
-  ) => request<ColiblyContact>(apiKey, "POST", "/contacts", body, idempotencyKey),
+    query: { channelId?: string; contactId?: string; limit?: number; cursor?: string },
+  ) => {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== "") qs.set(k, String(v));
+    return request<{ data: ColiblyConversation[]; nextCursor: string | null }>(apiKey, "GET", `/conversations?${qs}`);
+  },
 
-  updateContact: (apiKey: string, id: string, body: { stageId?: string | null; name?: string | null }) =>
-    request<ColiblyContact>(apiKey, "PATCH", `/contacts/${encodeURIComponent(id)}`, body),
+  conversation: (apiKey: string, id: string) =>
+    request<ColiblyConversation>(apiKey, "GET", `/conversations/${encodeURIComponent(id)}`),
 
-  addTags: (apiKey: string, id: string, add: string[]) =>
-    request<ColiblyContact>(apiKey, "POST", `/contacts/${encodeURIComponent(id)}/tags`, { add, remove: [] }),
-
-  addNote: (apiKey: string, id: string, body: string) =>
-    request<{ id: string }>(apiKey, "POST", `/contacts/${encodeURIComponent(id)}/notes`, { body }),
+  /** Busca un contacto existente por teléfono (solo lectura). */
+  findContactByPhone: async (apiKey: string, phone: string) =>
+    (await request<{ data: ColiblyContact[] }>(apiKey, "GET", `/contacts?phone=${encodeURIComponent(phone)}&limit=1`)).data[0] ?? null,
 
   sendTemplate: (
     apiKey: string,
     body: { channelId: string; to: string; template: { name: string; language?: string; values: Record<string, string> } },
     idempotencyKey?: string,
   ) => request<ColiblyMessage>(apiKey, "POST", "/messages", body, idempotencyKey),
+
+  /** Texto libre a una conversación existente (números por QR, o ventana de 24 h abierta). */
+  sendText: (apiKey: string, body: { conversationId: string; text: string }, idempotencyKey?: string) =>
+    request<ColiblyMessage>(apiKey, "POST", "/messages", body, idempotencyKey),
 };
 
-/**
- * Crea el contacto o, si ya existe (409 con `details.contactId`), devuelve el
- * existente después de agregarle las etiquetas y, si se pidió, moverlo de etapa.
- * La API no tiene upsert: este es el patrón que su documentación sugiere.
- */
-export async function upsertColiblyContact(
-  apiKey: string,
-  input: { phone: string; name: string | null; tags: string[]; stageId: string | null },
-  idempotencyKey: string,
-): Promise<string> {
-  try {
-    const created = await colibly.createContact(
-      apiKey,
-      {
-        phone: input.phone,
-        name: input.name,
-        tags: input.tags.length ? input.tags : undefined,
-        stageId: input.stageId || undefined,
-      },
-      idempotencyKey,
-    );
-    return created.id;
-  } catch (err) {
-    const existingId = err instanceof ColiblyError && err.status === 409 ? err.details?.contactId : null;
-    if (typeof existingId !== "string") throw err;
-    if (input.tags.length) await colibly.addTags(apiKey, existingId, input.tags);
-    if (input.stageId) await colibly.updateContact(apiKey, existingId, { stageId: input.stageId });
-    return existingId;
-  }
+/** Nombre legible de una conversación para los selectores (grupo o chat). */
+export function conversationLabel(c: ColiblyConversation): string {
+  const name = c.contact?.name?.trim() || c.contact?.phone || "Sin nombre";
+  return c.isGroup ? `Grupo · ${name}` : c.contact?.phone && c.contact.name ? `${name} · ${c.contact.phone}` : name;
 }
