@@ -6,11 +6,10 @@ import { encrypt } from "@/lib/crypto";
 import { getUserAccountIds } from "@/lib/shared-accounts";
 import { colibly } from "@/lib/colibly/client";
 import { configProblem } from "@/lib/colibly/push";
-import { COLIBLY_LABELS, MAX_EXECUTIVES, MESSAGE_TEXT_MAX, VALUE_SOURCES } from "@/lib/colibly/shared";
+import { COLIBLY_LABELS, MAX_EXECUTIVES, MESSAGE_TEXT_MAX, VALUE_SOURCES, isQrChannel } from "@/lib/colibly/shared";
 import { MASK, coliblyErrorResponse, requireAdmin, serializeIntegration } from "@/lib/colibly/admin";
 
-async function stats(integrationId: string | undefined) {
-  if (!integrationId) return { SENT: 0, FAILED: 0, PENDING: 0 };
+async function stats(integrationId: string) {
   const rows = await prisma.coliblyLeadPush.groupBy({
     by: ["status"],
     where: { integrationId },
@@ -21,12 +20,68 @@ async function stats(integrationId: string | undefined) {
   return out;
 }
 
+const MAX_INTEGRATIONS = 20;
+const nameSchema = z.string({ message: "Ponle un nombre al envío" }).trim().min(1, "Ponle un nombre al envío").max(60);
+
 async function handleGET() {
   try {
     const gate = await requireAdmin();
     if ("response" in gate) return gate.response;
-    const integration = await prisma.coliblyIntegration.findUnique({ where: { userId: gate.userId } });
-    return NextResponse.json({ integration: serializeIntegration(integration), stats: await stats(integration?.id) });
+    const rows = await prisma.coliblyIntegration.findMany({ where: { userId: gate.userId }, orderBy: { createdAt: "asc" } });
+    return NextResponse.json({
+      items: await Promise.all(rows.map(async (i) => ({ integration: serializeIntegration(i), stats: await stats(i.id) }))),
+    });
+  } catch (error) {
+    return coliblyErrorResponse(error);
+  }
+}
+
+// Envío nuevo, apagado. Hereda la llave, el número y el texto del primero para
+// no capturarlos otra vez; cuentas, grupo y ejecutivos se eligen aparte.
+async function handlePOST(req: Request) {
+  try {
+    const gate = await requireAdmin();
+    if ("response" in gate) return gate.response;
+    const parsed = z.object({ name: nameSchema }).safeParse(await req.json().catch(() => ({})));
+    if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 });
+
+    const rows = await prisma.coliblyIntegration.findMany({ where: { userId: gate.userId }, orderBy: { createdAt: "asc" } });
+    if (rows.length >= MAX_INTEGRATIONS) return NextResponse.json({ error: `Máximo ${MAX_INTEGRATIONS} envíos` }, { status: 400 });
+    const base = rows.find((r) => r.apiKey);
+    const qr = isQrChannel(base?.channelKind);
+    const created = await prisma.coliblyIntegration.create({
+      data: {
+        userId: gate.userId,
+        name: parsed.data.name,
+        apiKey: base?.apiKey,
+        organizationName: base?.organizationName,
+        channelId: base?.channelId,
+        channelName: base?.channelName,
+        channelKind: base?.channelKind,
+        messageText: base?.messageText,
+        recipientMode: qr ? "conversation" : "lead",
+      },
+    });
+    return NextResponse.json({ integration: serializeIntegration(created), stats: await stats(created.id) }, { status: 201 });
+  } catch (error) {
+    return coliblyErrorResponse(error);
+  }
+}
+
+// Solo envíos apagados y sin historial: borrar la fila borra sus
+// ColiblyLeadPush, y sin ellos un lead ya mandado podría repetirse.
+async function handleDELETE(req: Request) {
+  try {
+    const gate = await requireAdmin();
+    if ("response" in gate) return gate.response;
+    const id = new URL(req.url).searchParams.get("id") ?? "";
+    const { count } = await prisma.coliblyIntegration.deleteMany({
+      where: { id, userId: gate.userId, enabled: false, pushes: { none: {} } },
+    });
+    if (count === 0) {
+      return NextResponse.json({ error: "Solo se puede eliminar un envío apagado y sin leads enviados" }, { status: 400 });
+    }
+    return NextResponse.json({ ok: true });
   } catch (error) {
     return coliblyErrorResponse(error);
   }
@@ -36,6 +91,9 @@ const labelValues = COLIBLY_LABELS.map((l) => l.value) as [string, ...string[]];
 const sourceValues = VALUE_SOURCES.map((s) => s.value) as [string, ...string[]];
 
 const patchSchema = z.object({
+  // Sin id = primera configuración (aún no hay ningún envío).
+  id: z.string().max(64).optional(),
+  name: nameSchema.optional(),
   enabled: z.boolean().optional(),
   apiKey: z.string().trim().max(200).optional(),
   channelId: z.string().max(64).nullable().optional(),
@@ -70,11 +128,14 @@ async function handlePATCH(req: Request) {
     if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 });
     const body = parsed.data;
 
-    const current = await prisma.coliblyIntegration.findUnique({ where: { userId: gate.userId } });
+    const all = await prisma.coliblyIntegration.findMany({ where: { userId: gate.userId }, orderBy: { createdAt: "asc" } });
+    const current = all.find((i) => i.id === body.id) ?? null;
+    if (body.id ? !current : all.length > 0) return NextResponse.json({ error: "Envío no encontrado" }, { status: 404 });
+    const others = all.filter((i) => i.id !== current?.id);
     const data: Record<string, unknown> = {};
 
     for (const key of [
-      "channelId", "channelName", "channelKind", "recipientMode", "conversationId", "conversationName",
+      "name", "channelId", "channelName", "channelKind", "recipientMode", "conversationId", "conversationName",
       "messageText", "templateName", "templateLanguage", "templateValues", "labels", "includeExisting",
     ] as const) {
       if (body[key] !== undefined) data[key] = body[key];
@@ -129,11 +190,43 @@ async function handlePATCH(req: Request) {
       data.enabled = body.enabled;
     }
 
-    const saved = await prisma.coliblyIntegration.upsert({
-      where: { userId: gate.userId },
-      create: { userId: gate.userId, ...data },
-      update: data,
-    });
+    // Una cuenta pertenece a un solo envío; si no, el lead le tocaría a dos equipos.
+    const accountIds = body.accountIds ?? current?.accountIds ?? [];
+    const clash = others.find((o) => o.accountIds.some((id) => accountIds.includes(id)));
+    if (clash && (body.accountIds !== undefined || body.enabled)) {
+      const names = await prisma.wAAccount.findMany({
+        where: { id: { in: clash.accountIds.filter((id) => accountIds.includes(id)) } },
+        select: { name: true },
+      });
+      return NextResponse.json(
+        { error: `${names.map((n) => n.name).join(", ")} ya está en el envío "${clash.name}". Quítala de ahí primero.` },
+        { status: 400 },
+      );
+    }
+    const willBeEnabled = (data.enabled as boolean | undefined) ?? current?.enabled ?? false;
+    const catchAll = others.find((o) => o.enabled && o.accountIds.length === 0);
+    if (willBeEnabled && accountIds.length === 0 && catchAll) {
+      return NextResponse.json(
+        { error: `Elige las cuentas de este envío: "${catchAll.name}" ya cubre todas las demás` },
+        { status: 400 },
+      );
+    }
+
+    const saved = current
+      ? await prisma.coliblyIntegration.update({ where: { id: current.id }, data })
+      : await prisma.coliblyIntegration.create({ data: { userId: gate.userId, ...data } });
+
+    // La llave es una sola para todos los envíos del admin.
+    if (data.apiKey !== undefined && others.length > 0) {
+      await prisma.coliblyIntegration.updateMany({
+        where: { userId: gate.userId, id: { not: saved.id } },
+        data: {
+          apiKey: saved.apiKey,
+          organizationName: saved.organizationName,
+          ...(saved.apiKey ? {} : { enabled: false }),
+        },
+      });
+    }
 
     if (saved.enabled) {
       const problem = configProblem(saved);
@@ -153,4 +246,6 @@ async function handlePATCH(req: Request) {
 }
 
 export const GET = withMaintenanceGuard(handleGET);
+export const POST = withMaintenanceGuard(handlePOST);
+export const DELETE = withMaintenanceGuard(handleDELETE);
 export const PATCH = withMaintenanceGuard(handlePATCH);

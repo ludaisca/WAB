@@ -14,7 +14,10 @@ async function handleGET(req: Request) {
     const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
     const status = url.searchParams.get("status");
 
-    const integration = await prisma.coliblyIntegration.findUnique({ where: { userId: gate.userId }, select: { id: true } });
+    const integration = await prisma.coliblyIntegration.findFirst({
+      where: { id: url.searchParams.get("integrationId") ?? "", userId: gate.userId },
+      select: { id: true },
+    });
     if (!integration) return NextResponse.json({ items: [], total: 0, page, pageSize: PAGE_SIZE });
 
     const where = {

@@ -3,8 +3,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/crypto";
 import { rateLimit } from "@/lib/rate-limit";
-import { getUserAccountIds } from "@/lib/shared-accounts";
-import { buildLeadData, LEAD_INCLUDE, nextExecutive, renderMessageText, sendConfiguredMessage } from "@/lib/colibly/push";
+import { buildLeadData, LEAD_INCLUDE, nextExecutive, renderMessageText, scopeAccountIds, sendConfiguredMessage } from "@/lib/colibly/push";
 import { isQrChannel, toColiblyPhone } from "@/lib/colibly/shared";
 import { coliblyErrorResponse, requireAdmin } from "@/lib/colibly/admin";
 
@@ -20,10 +19,11 @@ async function handlePOST(req: Request) {
     const { allowed } = await rateLimit(`colibly-test-send:${gate.userId}`, 10, 3600);
     if (!allowed) return NextResponse.json({ error: "Demasiadas pruebas, espera un rato" }, { status: 429 });
 
-    const body = (await req.json().catch(() => ({}))) as { phone?: string; conversationId?: string };
+    const body = (await req.json().catch(() => ({}))) as { integrationId?: string; phone?: string; conversationId?: string };
 
-    const integration = await prisma.coliblyIntegration.findUnique({ where: { userId: gate.userId } });
-    if (!integration?.apiKey) return NextResponse.json({ error: "Guarda primero la llave de API" }, { status: 400 });
+    const integration = await prisma.coliblyIntegration.findFirst({ where: { id: String(body.integrationId ?? ""), userId: gate.userId } });
+    if (!integration) return NextResponse.json({ error: "Envío no encontrado" }, { status: 404 });
+    if (!integration.apiKey) return NextResponse.json({ error: "Guarda primero la llave de API" }, { status: 400 });
     const qr = isQrChannel(integration.channelKind);
     if (!integration.channelId) return NextResponse.json({ error: "Guarda primero el número de Colibly" }, { status: 400 });
     if (qr ? !integration.messageText?.trim() : !integration.templateName) {
@@ -40,16 +40,16 @@ async function handlePOST(req: Request) {
       override.phone = toColiblyPhone(digits);
     }
 
-    const accountIds = await getUserAccountIds(gate.userId);
+    const accountIds = await scopeAccountIds(integration);
     const sample = await prisma.wALeadScore.findFirst({
       where: {
         label: { in: integration.labels.length ? integration.labels : ["oportunidad", "prioridad_alta"] },
-        chat: { accountId: { in: integration.accountIds.length ? integration.accountIds : accountIds } },
+        chat: { accountId: { in: accountIds } },
       },
       orderBy: { updatedAt: "desc" },
       include: LEAD_INCLUDE,
     });
-    if (!sample) return NextResponse.json({ error: "No hay ningún lead calificado para tomar datos de ejemplo" }, { status: 400 });
+    if (!sample) return NextResponse.json({ error: "No hay ningún lead calificado en las cuentas de este envío para tomar datos de ejemplo" }, { status: 400 });
 
     // El ejecutivo que sigue en turno, sin avanzar el turno.
     const lead = { ...buildLeadData(sample), executive: await nextExecutive(integration, true) };

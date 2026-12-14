@@ -19,7 +19,10 @@ async function handlePOST(_req: Request, { params }: { params: Promise<{ id: str
     });
     if (updated.count === 0) return NextResponse.json({ error: "Envío no encontrado o no está fallido" }, { status: 404 });
 
-    const integration = await prisma.coliblyIntegration.findUnique({ where: { userId: gate.userId }, select: { enabled: true } });
+    const integration = await prisma.coliblyIntegration.findFirst({
+      where: { userId: gate.userId, pushes: { some: { id } } },
+      select: { enabled: true },
+    });
     if (integration?.enabled) await coliblyPushQueue.add("run", {}, { attempts: 1, removeOnComplete: { count: 20 } });
     return NextResponse.json({ ok: true, queued: Boolean(integration?.enabled) });
   } catch (error) {

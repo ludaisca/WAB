@@ -20,6 +20,8 @@ export async function requireAdmin(): Promise<{ userId: string } | { response: N
 export function serializeIntegration(i: ColiblyIntegration | null) {
   if (!i) return null;
   return {
+    id: i.id,
+    name: i.name,
     enabled: i.enabled,
     hasApiKey: Boolean(i.apiKey),
     apiKey: i.apiKey ? MASK : null,
@@ -47,9 +49,9 @@ export function serializeIntegration(i: ColiblyIntegration | null) {
   };
 }
 
-/** Llave guardada (descifrada) o null si aún no hay. */
+/** Llave guardada (descifrada) o null si aún no hay. Todos los envíos del admin comparten la misma. */
 export async function savedApiKey(userId: string): Promise<string | null> {
-  const saved = await prisma.coliblyIntegration.findUnique({ where: { userId }, select: { apiKey: true } });
+  const saved = await prisma.coliblyIntegration.findFirst({ where: { userId, apiKey: { not: null } }, select: { apiKey: true } });
   return saved?.apiKey ? decrypt(saved.apiKey) : null;
 }
 

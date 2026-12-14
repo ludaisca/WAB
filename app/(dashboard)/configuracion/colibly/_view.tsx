@@ -22,6 +22,9 @@ import { Table, type TableColumn } from "@/app/components/ui/table";
 import { Pagination } from "@/app/components/ui/pagination";
 import { SkeletonDetail } from "@/app/components/ui/skeleton";
 import { useToast } from "@/app/components/ui/toast";
+import { Tabs } from "@/app/components/ui/tabs";
+import { Modal } from "@/app/components/ui/modal";
+import { ConfirmDialog } from "@/app/components/ui/confirm-dialog";
 import { formatDateTime } from "@/lib/timezone";
 import {
   COLIBLY_LABELS,
@@ -42,6 +45,8 @@ import {
 import type { ColiblyChannel, ColiblyTemplate } from "@/lib/colibly/client";
 
 interface Integration {
+  id: string;
+  name: string;
   enabled: boolean;
   hasApiKey: boolean;
   apiKey: string | null;
@@ -104,7 +109,14 @@ interface PushRow {
 
 type Stats = Record<"SENT" | "FAILED" | "PENDING", number>;
 
+interface Item {
+  integration: Integration;
+  stats: Stats;
+}
+
 const DEFAULTS: Integration = {
+  id: "",
+  name: "Envío principal",
   enabled: false,
   hasApiKey: false,
   apiKey: null,
@@ -160,6 +172,16 @@ export function ColiblyView() {
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState<Integration>(DEFAULTS);
   const [saved, setSaved] = useState<Integration | null>(null);
+  const [items, setItems] = useState<Item[]>([]);
+  const [selectedId, setSelectedId] = useState("");
+  // Envío en pantalla: descarta respuestas que llegan después de cambiar de pestaña.
+  const currentId = useRef("");
+  const currentChannel = useRef("");
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState<string | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [stats, setStats] = useState<Stats>({ SENT: 0, FAILED: 0, PENDING: 0 });
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -191,6 +213,15 @@ export function ColiblyView() {
     setSaved(i);
     setApiKeyInput(value.apiKey ?? "");
     if (s) setStats(s);
+    currentId.current = value.id;
+    setSelectedId(value.id);
+    if (i) {
+      setItems((list) =>
+        list.some((x) => x.integration.id === i.id)
+          ? list.map((x) => (x.integration.id === i.id ? { integration: i, stats: s ?? x.stats } : x))
+          : [...list, { integration: i, stats: s ?? { SENT: 0, FAILED: 0, PENDING: 0 } }],
+      );
+    }
   }, []);
 
   const loadCatalog = useCallback(async (apiKey?: string) => {
@@ -206,18 +237,21 @@ export function ColiblyView() {
   }, []);
 
   const loadConversations = useCallback(async (channelId: string) => {
+    currentChannel.current = channelId;
     setConversationsLoading(true);
     setConversationsError(null);
     try {
       const data = await jsonOrThrow<{ items: ConversationOption[]; truncated: boolean }>(
         await fetch(`/api/configuracion/colibly/conversations?channelId=${encodeURIComponent(channelId)}`),
       );
+      if (currentChannel.current !== channelId) return;
       setConversations(data.items);
     } catch (err) {
+      if (currentChannel.current !== channelId) return;
       setConversations([]);
       setConversationsError(err instanceof Error ? err.message : "No se pudieron cargar las conversaciones");
     } finally {
-      setConversationsLoading(false);
+      if (currentChannel.current === channelId) setConversationsLoading(false);
     }
   }, []);
 
@@ -225,35 +259,39 @@ export function ColiblyView() {
   // react-hooks/set-state-in-effect). El "cargando" lo prenden los handlers.
   const loadPushes = useCallback(async () => {
     try {
-      const qs = new URLSearchParams({ page: String(pushPage) });
+      const qs = new URLSearchParams({ integrationId: selectedId, page: String(pushPage) });
       if (pushStatus) qs.set("status", pushStatus);
       const data = await jsonOrThrow<{ items: PushRow[]; total: number }>(
         await fetch(`/api/configuracion/colibly/pushes?${qs}`),
       );
+      if (currentId.current !== selectedId) return;
       setPushes(data.items);
       setPushTotal(data.total);
       setPushError(null);
     } catch (err) {
+      if (currentId.current !== selectedId) return;
       setPushError(err instanceof Error ? err.message : "Error al cargar el historial");
     } finally {
-      setPushLoading(false);
+      if (currentId.current === selectedId) setPushLoading(false);
     }
-  }, [pushPage, pushStatus]);
+  }, [pushPage, pushStatus, selectedId]);
 
   useEffect(() => {
     Promise.all([
-      fetch("/api/configuracion/colibly").then((r) => jsonOrThrow<{ integration: Integration | null; stats: Stats }>(r)),
+      fetch("/api/configuracion/colibly").then((r) => jsonOrThrow<{ items: Item[] }>(r)),
       fetch("/api/whatsapp/accounts").then((r) => r.json()),
       fetch("/api/whatsapp/lead-scorers").then((r) => r.json()),
     ])
       .then(async ([cfg, acc, sc]) => {
-        applyIntegration(cfg.integration, cfg.stats);
+        const first = cfg.items[0];
+        setItems(cfg.items);
+        applyIntegration(first?.integration ?? null, first?.stats);
         setAccounts((Array.isArray(acc) ? acc : []).map((a: { id: string; name: string }) => ({ value: a.id, label: a.name })));
         setScorers((Array.isArray(sc) ? sc : []).map((s: { id: string; name: string }) => ({ value: s.id, label: s.name })));
-        if (cfg.integration?.hasApiKey) {
+        if (first?.integration.hasApiKey) {
           await loadCatalog().catch((err) => setCatalogError(err instanceof Error ? err.message : "No se pudo consultar Colibly"));
-          if (cfg.integration.channelId && isQrChannel(cfg.integration.channelKind)) {
-            void loadConversations(cfg.integration.channelId);
+          if (first.integration.channelId && isQrChannel(first.integration.channelKind)) {
+            void loadConversations(first.integration.channelId);
           }
         }
       })
@@ -283,6 +321,73 @@ export function ColiblyView() {
 
   const set = <K extends keyof Integration>(key: K, value: Integration[K]) => setForm((f) => ({ ...f, [key]: value }));
 
+  const busy = connecting || saving || toggling || testing || creating || deleting;
+  const dirty = saved !== null && JSON.stringify(form) !== JSON.stringify(saved);
+  // Cuentas que ya tiene otro envío: se avisa en el selector (el servidor lo impide).
+  const accountOptions = accounts.map((a) => {
+    const owner = items.find((x) => x.integration.id !== selectedId && x.integration.accountIds.includes(a.value));
+    return owner ? { ...a, label: `${a.label} (en "${owner.integration.name}")` } : a;
+  });
+
+  function show(item: Item) {
+    applyIntegration(item.integration, item.stats);
+    setPendingId(null);
+    setPushes([]);
+    setPushTotal(0);
+    setPushPage(1);
+    setPushLoading(true);
+    setConversations([]);
+    setConversationsError(null);
+    setTestConversationId("");
+    const { channelId, channelKind } = item.integration;
+    currentChannel.current = "";
+    setConversationsLoading(false);
+    if (channelId && isQrChannel(channelKind)) void loadConversations(channelId);
+  }
+
+  function selectTab(id: string) {
+    if (busy || id === selectedId) return;
+    if (dirty) return setPendingId(id);
+    const item = items.find((x) => x.integration.id === id);
+    if (item) show(item);
+  }
+
+  async function create() {
+    setCreating(true);
+    try {
+      const item = await jsonOrThrow<Item>(
+        await fetch("/api/configuracion/colibly", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: newName }),
+        }),
+      );
+      show(item);
+      setNewName(null);
+      success("Envío creado, apagado. Elige sus cuentas, grupo y ejecutivos.");
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "No se pudo crear");
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  async function remove() {
+    setDeleting(true);
+    try {
+      await jsonOrThrow(await fetch(`/api/configuracion/colibly?id=${encodeURIComponent(selectedId)}`, { method: "DELETE" }));
+      const rest = items.filter((x) => x.integration.id !== selectedId);
+      setItems(rest);
+      if (rest[0]) show(rest[0]);
+      setDeleteOpen(false);
+      success("Envío eliminado");
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "No se pudo eliminar");
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   async function connect() {
     const key = apiKeyInput.trim();
     if (!key) {
@@ -298,12 +403,21 @@ export function ColiblyView() {
           await fetch("/api/configuracion/colibly", {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ apiKey: key }),
+            body: JSON.stringify({ id: saved?.id, apiKey: key }),
           }),
+        );
+        const { hasApiKey, apiKey, organizationName } = data.integration;
+        currentId.current = data.integration.id;
+        setSelectedId(data.integration.id);
+        // La llave es compartida: se refleja en todos los envíos.
+        setItems((list) =>
+          list.length
+            ? list.map((x) => ({ ...x, integration: { ...x.integration, hasApiKey, apiKey, organizationName } }))
+            : [data],
         );
         setSaved(data.integration);
         setApiKeyInput(data.integration.apiKey ?? "");
-        setForm((f) => ({ ...f, hasApiKey: true, organizationName: data.integration.organizationName, apiKey: data.integration.apiKey }));
+        setForm((f) => ({ ...f, id: data.integration.id, hasApiKey: true, organizationName: data.integration.organizationName, apiKey: data.integration.apiKey }));
       }
       success(`Conectado a Colibly: ${cat.organization.name}`);
     } catch (err) {
@@ -385,6 +499,8 @@ export function ColiblyView() {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            id: saved?.id,
+            name: form.name,
             channelId: form.channelId,
             channelName: form.channelName,
             channelKind: form.channelKind,
@@ -421,12 +537,14 @@ export function ColiblyView() {
       const res = await fetch("/api/configuracion/colibly", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled }),
+        body: JSON.stringify({ id: saved?.id, enabled }),
       });
       const data = await res.json();
       if (data.integration) {
-        setSaved(data.integration);
-        setForm((f) => ({ ...f, enabled: data.integration.enabled, activatedAt: data.integration.activatedAt }));
+        const next = data.integration as Integration;
+        setSaved(next);
+        setItems((list) => list.map((x) => (x.integration.id === next.id ? { ...x, integration: next } : x)));
+        setForm((f) => ({ ...f, enabled: next.enabled, activatedAt: next.activatedAt, lastRunAt: next.lastRunAt, lastError: next.lastError, executiveCursor: next.executiveCursor }));
       }
       if (!res.ok) throw new Error(data.error || "No se pudo cambiar");
       success(enabled ? "Envío automático encendido" : "Envío automático apagado");
@@ -440,7 +558,13 @@ export function ColiblyView() {
   async function runNow() {
     setRunning(true);
     try {
-      await jsonOrThrow(await fetch("/api/configuracion/colibly/run", { method: "POST" }));
+      await jsonOrThrow(
+        await fetch("/api/configuracion/colibly/run", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ integrationId: selectedId }),
+        }),
+      );
       success("Corrida en cola. El historial se actualiza en unos segundos.");
       setTimeout(() => void loadPushes(), 8000);
     } catch (err) {
@@ -459,7 +583,10 @@ export function ColiblyView() {
         await fetch("/api/configuracion/colibly/test-send", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(qr ? { conversationId: testConversationId || form.conversationId } : { phone: testPhone }),
+          body: JSON.stringify({
+            integrationId: selectedId,
+            ...(qr ? { conversationId: testConversationId || form.conversationId } : { phone: testPhone }),
+          }),
         }),
       );
       success(
@@ -559,6 +686,31 @@ export function ColiblyView() {
         description="Cuando un calificador deja un chat en oportunidad o prioridad alta, WAB manda un WhatsApp desde un número de Colibly: un aviso por QR a un grupo o chat de tu equipo, o una plantilla al lead. Colibly solo se usa como mensajero. Cada chat se envía una sola vez."
       />
 
+      {saved?.hasApiKey && (
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <Tabs
+              aria-label="Envíos"
+              className="flex-1 min-w-0"
+              items={items.map((x) => ({
+                value: x.integration.id,
+                label: x.integration.enabled ? x.integration.name : `${x.integration.name} (apagado)`,
+              }))}
+              value={selectedId}
+              onChange={selectTab}
+            />
+            <Button variant="secondary" size="sm" icon={Plus} onClick={() => setNewName("")} disabled={busy || dirty}>
+              Nuevo envío
+            </Button>
+          </div>
+          <p className="text-xs text-muted-darker">
+            {dirty
+              ? "Tienes cambios sin guardar en este envío."
+              : "Cada envío tiene sus propias cuentas, grupo y ejecutivos. Un chat se manda una sola vez aunque su cuenta cambie de envío."}
+          </p>
+        </div>
+      )}
+
       {/* Estado */}
       <Card>
         <CardBody className="space-y-4">
@@ -605,6 +757,11 @@ export function ColiblyView() {
               Ejecutar ahora
             </Button>
           )}
+          {saved && !saved.enabled && items.length > 1 && stats.SENT + stats.FAILED + stats.PENDING === 0 && (
+            <Button variant="ghost" size="sm" icon={Trash2} onClick={() => setDeleteOpen(true)} disabled={busy}>
+              Eliminar este envío
+            </Button>
+          )}
         </CardBody>
       </Card>
 
@@ -620,7 +777,7 @@ export function ColiblyView() {
           <div className="flex flex-col sm:flex-row sm:items-end gap-3">
             <FormField
               label="Llave de API"
-              hint="En Colibly: Integraciones → Llaves de API. Se guarda cifrada."
+              hint="En Colibly: Integraciones → Llaves de API. Se guarda cifrada y la usan todos los envíos."
               className="flex-1"
             >
               {(id, describedBy) => (
@@ -651,6 +808,9 @@ export function ColiblyView() {
           <Card>
             <CardBody className="space-y-5">
               <CardTitle>Qué leads se envían</CardTitle>
+              <FormField label="Nombre del envío">
+                {(id) => <Input id={id} value={form.name} maxLength={60} onChange={(e) => set("name", e.target.value)} />}
+              </FormField>
               <div className="space-y-2">
                 <p className="text-sm font-medium text-foreground">Calificaciones</p>
                 <div className="flex flex-wrap gap-4">
@@ -667,9 +827,9 @@ export function ColiblyView() {
                 </div>
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
-                <FormField label="Cuentas de WhatsApp" hint="Vacío = todas.">
+                <FormField label="Cuentas de WhatsApp" hint="Vacío = todas las que no estén en otro envío encendido.">
                   {(id) => (
-                    <MultiSelect id={id} options={accounts} value={form.accountIds} onChange={(v) => set("accountIds", v)} placeholder="Todas las cuentas" />
+                    <MultiSelect id={id} options={accountOptions} value={form.accountIds} onChange={(v) => set("accountIds", v)} placeholder="Todas las cuentas" />
                   )}
                 </FormField>
                 <FormField label="Calificadores" hint="Vacío = cualquier calificador.">
@@ -1003,6 +1163,50 @@ export function ColiblyView() {
         />
         <Pagination currentPage={pushPage} totalPages={Math.ceil(pushTotal / 25)} onPageChange={(p) => { setPushLoading(true); setPushPage(p); }} />
       </section>
+
+      <Modal
+        open={newName !== null}
+        onClose={() => setNewName(null)}
+        title="Nuevo envío"
+        description="Se crea apagado, con la misma llave, número y texto del primero. Después eliges sus cuentas, grupo y ejecutivos."
+        size="sm"
+        footer={
+          <>
+            <Button variant="secondary" size="sm" onClick={() => setNewName(null)} disabled={creating}>
+              Cancelar
+            </Button>
+            <Button size="sm" onClick={() => void create()} loading={creating} disabled={!newName?.trim()}>
+              Crear envío
+            </Button>
+          </>
+        }
+      >
+        <FormField label="Nombre">
+          {(id) => (
+            <Input id={id} value={newName ?? ""} maxLength={60} onChange={(e) => setNewName(e.target.value)} placeholder="ej. Lifemedic y Meison" />
+          )}
+        </FormField>
+      </Modal>
+      <ConfirmDialog
+        open={pendingId !== null}
+        onClose={() => setPendingId(null)}
+        onConfirm={() => {
+          const item = items.find((x) => x.integration.id === pendingId);
+          if (item) show(item);
+        }}
+        title="Cambios sin guardar"
+        description="Si cambias de envío se pierde lo que no has guardado en este."
+        confirmLabel="Descartar y cambiar"
+      />
+      <ConfirmDialog
+        open={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        onConfirm={() => void remove()}
+        title={`Eliminar "${saved?.name ?? ""}"`}
+        description="Se borra su configuración. No ha enviado ningún lead."
+        confirmLabel="Eliminar"
+        loading={deleting}
+      />
     </div>
   );
 }

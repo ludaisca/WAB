@@ -37,7 +37,7 @@ model User {
   systemRestoreLogs      SystemRestoreLog[]
   audioTranscriptions    AudioTranscriptionUsage[]
   systemReports          SystemReport[]
-  coliblyIntegration     ColiblyIntegration?
+  coliblyIntegrations    ColiblyIntegration[]
 
   @@map("users")
 }
@@ -1342,9 +1342,14 @@ model ExternalProspect {
 // de API va cifrada (lib/crypto.ts). Ver lib/colibly/ y el worker colibly-push.
 // Sin enums a propósito (mismo criterio que graphApiVersion): strings validados
 // en la API, así un rollback no choca con un valor nuevo.
+//
+// Cada fila es un "envío": sus cuentas, su grupo destino y sus ejecutivos. Un
+// admin puede tener varios; todos comparten la misma llave de API (se copia a
+// cada fila y al cambiarla se actualizan todas).
 model ColiblyIntegration {
   id               String    @id @default(cuid())
-  userId           String    @unique
+  userId           String
+  name             String    @default("Envío principal")
   user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   enabled          Boolean   @default(false)
   apiKey           String?
@@ -1377,7 +1382,7 @@ model ColiblyIntegration {
   executives       Json?
   executiveCursor  Int       @default(0)
   labels           String[]  @default(["oportunidad", "prioridad_alta"])
-  accountIds       String[]  @default([]) // vacío = todas las cuentas del admin
+  accountIds       String[]  @default([]) // vacío = todas las que no tenga otro envío encendido
   scorerIds        String[]  @default([]) // vacío = todos los calificadores
   // Solo se envían calificaciones posteriores a este momento (se fija al
   // encender), salvo includeExisting.
@@ -1389,6 +1394,7 @@ model ColiblyIntegration {
   updatedAt        DateTime  @updatedAt @map("updated_at")
   pushes           ColiblyLeadPush[]
 
+  @@index([userId])
   @@map("colibly_integrations")
 }
 

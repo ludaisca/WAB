@@ -179,6 +179,21 @@ function executiveOf(push: ColiblyLeadPush): Executive | null {
   return push.executivePhone ? { name: push.executiveName ?? "", phone: push.executivePhone } : null;
 }
 
+/**
+ * Cuentas cuyos leads manda este envío. Con cuentas elegidas, esas; sin
+ * ninguna, todas las que no tenga asignadas otro envío encendido.
+ */
+export async function scopeAccountIds(integration: ColiblyIntegration): Promise<string[]> {
+  const own = await getUserAccountIds(integration.userId);
+  if (integration.accountIds.length) return own.filter((id) => integration.accountIds.includes(id));
+  const others = await prisma.coliblyIntegration.findMany({
+    where: { userId: integration.userId, enabled: true, id: { not: integration.id } },
+    select: { accountIds: true },
+  });
+  const taken = new Set(others.flatMap((o) => o.accountIds));
+  return own.filter((id) => !taken.has(id));
+}
+
 /** Valida que la configuración alcance para enviar. Devuelve el motivo si no. */
 export function configProblem(integration: ColiblyIntegration): string | null {
   if (!integration.apiKey) return "Falta la llave de API de Colibly";
@@ -325,10 +340,7 @@ export async function runColiblyIntegration(integration: ColiblyIntegration): Pr
   if (problem) return { sent: 0, failed: 0, skipped: problem };
   const apiKey = decrypt(integration.apiKey!);
 
-  const ownAccounts = await getUserAccountIds(integration.userId);
-  const accountIds = integration.accountIds.length
-    ? integration.accountIds.filter((id) => ownAccounts.includes(id))
-    : ownAccounts;
+  const accountIds = await scopeAccountIds(integration);
   if (accountIds.length === 0) return { sent: 0, failed: 0, skipped: "Sin cuentas de WhatsApp en el alcance" };
 
   const now = Date.now();
@@ -381,7 +393,9 @@ export async function runColiblyIntegration(integration: ColiblyIntegration): Pr
           accountId: { in: accountIds },
           isGroup: false,
           OR: [{ contact: null }, { contact: { blockedAt: null } }],
-          coliblyPushes: { none: { integrationId: integration.id } },
+          // Una sola vez por chat entre TODOS los envíos del admin: si una cuenta
+          // cambia de envío, sus leads ya mandados no se repiten en el nuevo.
+          coliblyPushes: { none: { integration: { userId: integration.userId } } },
         },
       },
       orderBy: { updatedAt: "asc" },
@@ -456,7 +470,9 @@ async function finish(
   });
 
   if (authError || failed > 0) {
-    const title = authError ? "Envío a Colibly desactivado" : "Fallaron envíos a Colibly";
+    const title = authError
+      ? `Envío a Colibly desactivado: ${integration.name}`
+      : `Fallaron envíos a Colibly: ${integration.name}`;
     const recent = await prisma.notification.findFirst({
       where: { userId: integration.userId, title, createdAt: { gt: new Date(Date.now() - 6 * 3600_000) } },
       select: { id: true },
@@ -484,7 +500,7 @@ export async function processColiblyPushTick(): Promise<void> {
   for (const integration of integrations) {
     try {
       const r = await runColiblyIntegration(integration);
-      if (r.sent || r.failed) console.log(`[colibly-push] ${integration.userId}: ${r.sent} enviados, ${r.failed} con error`);
+      if (r.sent || r.failed) console.log(`[colibly-push] ${integration.name} (${integration.id}): ${r.sent} enviados, ${r.failed} con error`);
       if (r.skipped) {
         await prisma.coliblyIntegration.update({
           where: { id: integration.id },
