@@ -62,6 +62,7 @@ export function serializeIntegration(i: ColiblyIntegration | null, routes: Colib
     lastRunAt: i.lastRunAt?.toISOString() ?? null,
     lastError: i.lastError,
     fallbackMode: i.fallbackMode === "skip" ? "skip" : "send",
+    configVersion: i.configVersion,
     routes: routes.map(serializeRoute),
   };
 }

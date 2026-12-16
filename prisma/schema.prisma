@@ -1390,6 +1390,10 @@ model ColiblyIntegration {
   // Eliminado desde la UI con historial: se oculta, pero sus ColiblyLeadPush se
   // conservan para que esos leads no se vuelvan a mandar desde otro envío.
   archivedAt       DateTime?
+  // Sube cada vez que se guarda la configuración (no con las corridas ni el
+  // turno de ejecutivos). La pantalla la manda al guardar: si no coincide,
+  // alguien guardó antes y el PATCH responde 409 en vez de pisar sus cambios.
+  configVersion    Int                @default(0)
   includeExisting  Boolean   @default(false)
   lastRunAt        DateTime?
   lastError        String?

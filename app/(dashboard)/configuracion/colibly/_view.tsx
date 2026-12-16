@@ -101,6 +101,7 @@ interface Integration {
   lastRunAt: string | null;
   lastError: string | null;
   fallbackMode: "send" | "skip";
+  configVersion: number;
   routes: RouteForm[];
 }
 
@@ -176,6 +177,7 @@ const DEFAULTS: Integration = {
   lastRunAt: null,
   lastError: null,
   fallbackMode: "send",
+  configVersion: 0,
   routes: [],
 };
 
@@ -301,6 +303,7 @@ export function ColiblyView() {
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState<Integration>(DEFAULTS);
   const [saved, setSaved] = useState<Integration | null>(null);
+  const [conflict, setConflict] = useState(false);
   const [items, setItems] = useState<Item[]>([]);
   const [selectedId, setSelectedId] = useState("");
   // Envío en pantalla: descarta respuestas que llegan después de cambiar de pestaña.
@@ -515,6 +518,7 @@ export function ColiblyView() {
 
   function show(item: Item) {
     applyIntegration(item.integration, item.stats);
+    setConflict(false);
     setPendingId(null);
     setPushes([]);
     setPushTotal(0);
@@ -675,12 +679,12 @@ export function ColiblyView() {
     setSaving(true);
     try {
       const fields = qr ? [] : (selectedTemplate?.fields ?? []);
-      const data = await jsonOrThrow<{ integration: Integration; stats: Stats }>(
-        await fetch("/api/configuracion/colibly", {
+      const res = await fetch("/api/configuracion/colibly", {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             id: saved?.id,
+            configVersion: saved?.configVersion,
             name: form.name,
             channelId: form.channelId,
             channelName: form.channelName,
@@ -715,8 +719,13 @@ export function ColiblyView() {
                 }
               : {}),
           }),
-        }),
-      );
+        });
+      if (res.status === 409) {
+        setConflict(true);
+        toastError("No se guardó: este envío cambió desde que abriste la página");
+        return false;
+      }
+      const data = await jsonOrThrow<{ integration: Integration; stats: Stats }>(res);
       applyIntegration(data.integration, data.stats);
       if (!silent) success("Configuración guardada");
       return true;
@@ -741,7 +750,15 @@ export function ColiblyView() {
         const next = data.integration as Integration;
         setSaved(next);
         setItems((list) => list.map((x) => (x.integration.id === next.id ? { ...x, integration: next } : x)));
-        setForm((f) => ({ ...f, enabled: next.enabled, activatedAt: next.activatedAt, lastRunAt: next.lastRunAt, lastError: next.lastError, executiveCursor: next.executiveCursor }));
+        setForm((f) => ({
+          ...f,
+          enabled: next.enabled,
+          activatedAt: next.activatedAt,
+          lastRunAt: next.lastRunAt,
+          lastError: next.lastError,
+          executiveCursor: next.executiveCursor,
+          configVersion: next.configVersion,
+        }));
       }
       if (!res.ok) throw new Error(data.error || "No se pudo cambiar");
       success(enabled ? "Envío automático encendido" : "Envío automático apagado");
@@ -947,6 +964,20 @@ export function ColiblyView() {
         title="Envío de leads a Colibly"
         description="Cuando un calificador deja un chat en oportunidad o prioridad alta, WAB manda un WhatsApp desde un número de Colibly: un aviso por QR a un grupo o chat de tu equipo, o una plantilla al lead. Colibly solo se usa como mensajero. Cada chat se envía una sola vez."
       />
+
+      {conflict && (
+        <Banner tone="danger" title="Este envío cambió desde que abriste la página">
+          <div className="space-y-2">
+            <p>
+              Alguien lo guardó desde otra pantalla (u otra pestaña). Para no borrar esos cambios, aquí ya no se puede guardar.
+              Recarga para ver la versión actual; lo que no guardaste aquí se pierde.
+            </p>
+            <Button size="sm" variant="secondary" icon={RefreshCw} onClick={() => window.location.reload()}>
+              Recargar
+            </Button>
+          </div>
+        </Banner>
+      )}
 
       {saved?.hasApiKey && (
         <div className="space-y-2">

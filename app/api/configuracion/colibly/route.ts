@@ -169,6 +169,8 @@ const patchSchema = z.object({
   accountIds: z.array(z.string()).max(200).optional(),
   scorerIds: z.array(z.string()).max(200).optional(),
   includeExisting: z.boolean().optional(),
+  // Versión que tenía la pantalla al abrir el envío (ver ColiblyIntegration.configVersion).
+  configVersion: z.number().int().min(0).optional(),
 });
 
 async function handlePATCH(req: Request) {
@@ -184,7 +186,19 @@ async function handlePATCH(req: Request) {
     const current = all.find((i) => i.id === body.id) ?? null;
     if (body.id ? !current : all.length > 0) return NextResponse.json({ error: "Envío no encontrado" }, { status: 404 });
     const others = all.filter((i) => i.id !== current?.id);
+    if (current && body.configVersion !== undefined && body.configVersion !== current.configVersion) {
+      return NextResponse.json(
+        {
+          error: "Este envío se guardó desde otra pantalla después de que abriste esta. Recarga la página para ver la versión actual; si guardas aquí perderías esos cambios.",
+          conflict: true,
+        },
+        { status: 409 },
+      );
+    }
     const data: Record<string, unknown> = {};
+    // Encender o apagar no cambia la configuración; cualquier otro campo sí.
+    const changesConfig = Object.entries(body).some(([k, v]) => v !== undefined && !["id", "enabled", "configVersion"].includes(k));
+    if (current && changesConfig) data.configVersion = { increment: 1 };
 
     for (const key of [
       "name", "channelId", "channelName", "channelKind", "recipientMode", "conversationId", "conversationName",
