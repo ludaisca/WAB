@@ -30,6 +30,7 @@ export const VALUE_SOURCES = [
   { value: "urgencia", label: "Urgencia" },
   { value: "presupuesto", label: "Presupuesto" },
   { value: "account_name", label: "Cuenta de WhatsApp en WAB" },
+  { value: "campaign", label: "Campaña de origen" },
   { value: "public_link", label: "Link público del chat" },
   { value: "fixed", label: "Texto fijo" },
 ] as const;
@@ -126,4 +127,60 @@ export function sanitizeTemplateParam(value: string): string {
     .replace(/ {4,}/g, "   ")
     .trim()
     .slice(0, 1000);
+}
+
+// ── Reparto por reglas ──────────────────────────────────────────────────────
+
+export const MAX_ROUTES = 20;
+export const MAX_ROUTE_WORDS = 30;
+
+export interface RouteRule {
+  id: string;
+  name: string;
+  /** Palabras (o inicio de palabra) a buscar en el nombre de la campaña. */
+  words: string[];
+  /** Cuentas de WhatsApp cuyos leads van a esta regla. */
+  accountIds: string[];
+}
+
+/** Minúsculas y sin acentos: "Campaña" y "campana" son la misma palabra. */
+export function normalizeWord(value: string): string {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+}
+
+/** Palabras del nombre de la campaña: "oport_gral_sonomax7" → ["oport", "gral", "sonomax7"]. */
+export function campaignTokens(name: string | null | undefined): string[] {
+  return normalizeWord(name ?? "").split(/[^a-z0-9]+/).filter(Boolean);
+}
+
+/**
+ * Regla que le toca a un lead. Primero por nombre de campaña: una palabra de
+ * la regla coincide si alguna palabra del nombre empieza con ella ("oport"
+ * coincide con "oportunidad"), y gana la regla cuya palabra aparece primero
+ * en el nombre — en "oport_gral_…" manda "oport". Empate en la misma palabra:
+ * la regla de más arriba. Si ninguna palabra coincide, la primera regla que
+ * tenga la cuenta del lead. null = ninguna (va a "todo lo demás").
+ */
+export function matchRoute<R extends RouteRule>(
+  routes: R[],
+  lead: { campaignName: string | null | undefined; accountId: string },
+): R | null {
+  const tokens = campaignTokens(lead.campaignName);
+  let best: R | null = null;
+  let bestPos = Infinity;
+  for (const route of routes) {
+    const words = route.words.flatMap(campaignTokens);
+    if (words.length === 0) continue;
+    const pos = tokens.findIndex((t) => words.some((w) => t.startsWith(w)));
+    if (pos !== -1 && pos < bestPos) {
+      best = route;
+      bestPos = pos;
+    }
+  }
+  return best ?? routes.find((r) => r.accountIds.includes(lead.accountId)) ?? null;
+}
+
+/** "oport, clientes  VET" → ["oport", "clientes", "vet"]. Solo letras y números, como las palabras del nombre. */
+export function parseRouteWords(raw: string): string[] {
+  return [...new Set(campaignTokens(raw))].slice(0, MAX_ROUTE_WORDS);
 }

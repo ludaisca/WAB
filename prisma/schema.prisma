@@ -1393,9 +1393,35 @@ model ColiblyIntegration {
   createdAt        DateTime  @default(now()) @map("created_at")
   updatedAt        DateTime  @updatedAt @map("updated_at")
   pushes           ColiblyLeadPush[]
+  // Reglas de reparto (solo QR + grupo): cada lead va al grupo de la regla que
+  // coincide; si ninguna, al grupo y ejecutivos de arriba ("todo lo demás").
+  routes           ColiblyRoute[]
 
   @@index([userId])
   @@map("colibly_integrations")
+}
+
+// Regla de reparto de un envío: palabras que se buscan en el nombre de la
+// campaña o fuente de Facebook del chat (gana la que aparece primero en el
+// nombre) y/o cuentas de WhatsApp. Cada regla tiene su grupo de Colibly y su
+// propio turno de ejecutivos. Ver lib/colibly/shared.ts:matchRoute().
+model ColiblyRoute {
+  id               String             @id @default(cuid())
+  integrationId    String
+  integration      ColiblyIntegration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  position         Int                @default(0)
+  name             String
+  words            String[]           @default([])
+  accountIds       String[]           @default([])
+  conversationId   String
+  conversationName String?
+  executives       Json?
+  executiveCursor  Int                @default(0)
+  createdAt        DateTime           @default(now()) @map("created_at")
+  updatedAt        DateTime           @updatedAt @map("updated_at")
+
+  @@index([integrationId, position])
+  @@map("colibly_routes")
 }
 
 // Un envío por (integración, chat): el @@unique es lo que garantiza que un
@@ -1419,6 +1445,14 @@ model ColiblyLeadPush {
   // Ejecutivo asignado por turno al crear el envío; un reintento conserva el mismo.
   executiveName    String?
   executivePhone   String?
+  // Destino elegido al crear el envío (regla o "todo lo demás"); un reintento
+  // va al mismo grupo aunque luego cambien las reglas. Sin FK a propósito: borrar
+  // una regla no debe tocar el historial. Nulos en envíos anteriores a las reglas.
+  routeId          String?
+  routeName        String?
+  conversationId   String?
+  conversationName String?
+  campaignName     String?
   error            String?
   sentAt           DateTime?
   createdAt        DateTime           @default(now()) @map("created_at")

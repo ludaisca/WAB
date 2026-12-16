@@ -1,6 +1,6 @@
 // Helpers compartidos por las rutas /api/configuracion/colibly/**.
 import { NextResponse } from "next/server";
-import type { ColiblyIntegration } from "@prisma/client";
+import type { ColiblyIntegration, ColiblyRoute } from "@prisma/client";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/crypto";
@@ -17,7 +17,20 @@ export async function requireAdmin(): Promise<{ userId: string } | { response: N
   return { userId: session.user.id };
 }
 
-export function serializeIntegration(i: ColiblyIntegration | null) {
+export function serializeRoute(r: ColiblyRoute) {
+  return {
+    id: r.id,
+    name: r.name,
+    words: r.words,
+    accountIds: r.accountIds,
+    conversationId: r.conversationId,
+    conversationName: r.conversationName,
+    executives: parseExecutives(r.executives),
+    executiveCursor: r.executiveCursor,
+  };
+}
+
+export function serializeIntegration(i: ColiblyIntegration | null, routes: ColiblyRoute[] = []) {
   if (!i) return null;
   return {
     id: i.id,
@@ -46,6 +59,7 @@ export function serializeIntegration(i: ColiblyIntegration | null) {
     includeExisting: i.includeExisting,
     lastRunAt: i.lastRunAt?.toISOString() ?? null,
     lastError: i.lastError,
+    routes: routes.map(serializeRoute),
   };
 }
 

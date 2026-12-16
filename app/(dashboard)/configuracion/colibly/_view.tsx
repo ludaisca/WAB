@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, PlugZap, Play, Plus, RefreshCw, RotateCcw, Save, Send, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, Eye, PlugZap, Play, Plus, RefreshCw, RotateCcw, Save, Send, Trash2 } from "lucide-react";
 import { Card, CardBody, CardFooter, CardTitle } from "@/app/components/ui/card";
 import { Button } from "@/app/components/ui/button";
 import { Badge } from "@/app/components/ui/badge";
@@ -36,13 +36,40 @@ import {
   TEXT_VARIABLES,
   VALUE_SOURCES,
   MAX_EXECUTIVES,
+  MAX_ROUTES,
   isQrChannel,
+  parseRouteWords,
   type Executive,
   type RecipientMode,
   type TemplateValues,
   type ValueSource,
 } from "@/lib/colibly/shared";
 import type { ColiblyChannel, ColiblyTemplate } from "@/lib/colibly/client";
+
+interface RouteForm {
+  /** "new-…" mientras no se guarda. */
+  id: string;
+  name: string;
+  words: string[];
+  accountIds: string[];
+  conversationId: string | null;
+  conversationName: string | null;
+  executives: Executive[];
+  executiveCursor: number;
+}
+
+interface PreviewItem {
+  routeIndex: number;
+  count: number;
+  campaigns: { name: string; count: number }[];
+  moreCampaigns: number;
+}
+
+interface Preview {
+  days: number;
+  total: number;
+  items: PreviewItem[];
+}
 
 interface Integration {
   id: string;
@@ -71,6 +98,7 @@ interface Integration {
   includeExisting: boolean;
   lastRunAt: string | null;
   lastError: string | null;
+  routes: RouteForm[];
 }
 
 interface ConversationOption {
@@ -103,6 +131,9 @@ interface PushRow {
   error: string | null;
   messageSent: boolean;
   executiveName: string | null;
+  destination: string | null;
+  conversationName: string | null;
+  campaignName: string | null;
   createdAt: string;
   sentAt: string | null;
 }
@@ -141,7 +172,88 @@ const DEFAULTS: Integration = {
   includeExisting: false,
   lastRunAt: null,
   lastError: null,
+  routes: [],
 };
+
+let newRouteSeq = 0;
+
+/** Lista de ejecutivos editable (nombre + WhatsApp) con la marca de quién sigue. */
+function ExecutivesEditor({
+  list,
+  nextIndex,
+  onChange,
+}: {
+  list: Executive[];
+  nextIndex: number;
+  onChange: (list: Executive[]) => void;
+}) {
+  return (
+    <div className="space-y-3">
+      {list.map((ex, i) => (
+        <div key={i} className="flex flex-col sm:flex-row sm:items-end gap-2">
+          <FormField label={`Ejecutivo ${i + 1}`} className="flex-1">
+            {(id) => (
+              <Input
+                id={id}
+                value={ex.name}
+                onChange={(e) => onChange(list.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))}
+                placeholder="Nombre"
+              />
+            )}
+          </FormField>
+          <FormField label="WhatsApp" hint={i === 0 ? "10 dígitos o con lada" : undefined} className="flex-1">
+            {(id) => (
+              <Input
+                id={id}
+                value={ex.phone}
+                onChange={(e) => onChange(list.map((x, j) => (j === i ? { ...x, phone: e.target.value } : x)))}
+                inputMode="tel"
+                placeholder="5512345678"
+              />
+            )}
+          </FormField>
+          <div className="flex items-center gap-2 sm:pb-1">
+            {nextIndex === i && <Badge tone="accent" size="sm">Sigue</Badge>}
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={Trash2}
+              aria-label={`Quitar ejecutivo ${i + 1}`}
+              onClick={() => onChange(list.filter((_, j) => j !== i))}
+            />
+          </div>
+        </div>
+      ))}
+      {list.length < MAX_EXECUTIVES && (
+        <Button variant="secondary" size="sm" icon={Plus} onClick={() => onChange([...list, { name: "", phone: "" }])}>
+          Agregar ejecutivo
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** Palabras separadas por comas; guarda el texto tal cual se escribe y avisa la lista ya limpia. */
+function WordsInput({ id, words, onChange, describedBy }: { id: string; words: string[]; onChange: (w: string[]) => void; describedBy?: string }) {
+  const [text, setText] = useState(words.join(", "));
+  return (
+    <Input
+      id={id}
+      aria-describedby={describedBy}
+      value={text}
+      placeholder="ej. oport, clientes"
+      onChange={(e) => {
+        setText(e.target.value);
+        onChange(parseRouteWords(e.target.value));
+      }}
+    />
+  );
+}
+
+/** Ejecutivo que sigue según la lista y el turno guardados (-1 = ninguno). */
+function nextIndexOf(list: Executive[] | undefined, cursor: number | undefined): number {
+  return list?.length ? (cursor ?? 0) % list.length : -1;
+}
 
 const STATUS_BADGE: Record<PushRow["status"], { tone: "success" | "danger" | "warning"; text: string }> = {
   SENT: { tone: "success", text: "Enviado" },
@@ -197,6 +309,9 @@ export function ColiblyView() {
   const [conversationsError, setConversationsError] = useState<string | null>(null);
   const messageRef = useRef<HTMLTextAreaElement>(null);
   const [testing, setTesting] = useState(false);
+  const [testingRoute, setTestingRoute] = useState<string | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
   const [accounts, setAccounts] = useState<{ value: string; label: string }[]>([]);
   const [scorers, setScorers] = useState<{ value: string; label: string }[]>([]);
 
@@ -320,6 +435,47 @@ export function ColiblyView() {
   );
 
   const set = <K extends keyof Integration>(key: K, value: Integration[K]) => setForm((f) => ({ ...f, [key]: value }));
+  // Reglas de reparto: solo números por QR que mandan a un grupo o chat fijo.
+  const routing = qr && form.recipientMode === "conversation";
+
+  function setRoute(index: number, patch: Partial<RouteForm>) {
+    setForm((f) => ({ ...f, routes: f.routes.map((r, i) => (i === index ? { ...r, ...patch } : r)) }));
+    setPreview(null);
+  }
+
+  function moveRoute(index: number, delta: number) {
+    setForm((f) => {
+      const routes = [...f.routes];
+      const target = index + delta;
+      if (target < 0 || target >= routes.length) return f;
+      [routes[index], routes[target]] = [routes[target], routes[index]];
+      return { ...f, routes };
+    });
+    setPreview(null);
+  }
+
+  function addRoute() {
+    newRouteSeq += 1;
+    setForm((f) => ({
+      ...f,
+      routes: [
+        ...f.routes,
+        { id: `new-${newRouteSeq}`, name: "", words: [], accountIds: [], conversationId: null, conversationName: null, executives: [], executiveCursor: 0 },
+      ],
+    }));
+    setPreview(null);
+  }
+
+  function removeRoute(index: number) {
+    setForm((f) => ({ ...f, routes: f.routes.filter((_, i) => i !== index) }));
+    setPreview(null);
+  }
+
+  function conversationOptionsWith(id: string | null, name: string | null) {
+    return id && !conversations.some((c) => c.id === id)
+      ? [{ value: id, label: name ?? id }, ...conversationOptions]
+      : conversationOptions;
+  }
 
   const busy = connecting || saving || toggling || testing || creating || deleting;
   const dirty = saved !== null && JSON.stringify(form) !== JSON.stringify(saved);
@@ -339,6 +495,7 @@ export function ColiblyView() {
     setConversations([]);
     setConversationsError(null);
     setTestConversationId("");
+    setPreview(null);
     const { channelId, channelKind } = item.integration;
     currentChannel.current = "";
     setConversationsLoading(false);
@@ -457,10 +614,6 @@ export function ColiblyView() {
     setForm((f) => ({ ...f, conversationId: id || null, conversationName: c?.label ?? null }));
   }
 
-  function setExecutive(index: number, patch: Partial<Executive>) {
-    setForm((f) => ({ ...f, executives: f.executives.map((e, i) => (i === index ? { ...e, ...patch } : e)) }));
-  }
-
   function insertVariable(key: string) {
     const token = `{${key}}`;
     const el = messageRef.current;
@@ -517,6 +670,19 @@ export function ColiblyView() {
             accountIds: form.accountIds,
             scorerIds: form.scorerIds,
             includeExisting: form.includeExisting,
+            ...(routing
+              ? {
+                  routes: form.routes.map((r) => ({
+                    id: r.id.startsWith("new-") ? undefined : r.id,
+                    name: r.name,
+                    words: r.words,
+                    accountIds: r.accountIds,
+                    conversationId: r.conversationId,
+                    conversationName: r.conversationName,
+                    executives: r.executives,
+                  })),
+                }
+              : {}),
           }),
         }),
       );
@@ -600,6 +766,54 @@ export function ColiblyView() {
     }
   }
 
+  /** Guarda y manda la prueba al grupo de una regla ("fallback" = todo lo demás) con un lead que caería ahí. */
+  async function testRoute(routeId: string) {
+    setTestingRoute(routeId);
+    setTesting(true);
+    try {
+      if (!(await save(true))) return;
+      const data = await jsonOrThrow<{ sampleLead: string; sampleCampaign: string | null; matched: boolean; executive: string | null }>(
+        await fetch("/api/configuracion/colibly/test-send", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ integrationId: selectedId, routeId }),
+        }),
+      );
+      success(
+        `Prueba enviada con ${data.sampleLead}` +
+          (data.sampleCampaign ? ` (${data.sampleCampaign})` : " (sin campaña)") +
+          (data.matched ? "" : ". Ningún lead reciente cae en este grupo: se usó el más reciente") +
+          (data.executive ? `, arrobando a ${data.executive} (la prueba no avanza el turno)` : ""),
+      );
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "No se pudo enviar la prueba");
+    } finally {
+      setTesting(false);
+      setTestingRoute(null);
+    }
+  }
+
+  async function loadPreview() {
+    setPreviewLoading(true);
+    try {
+      const data = await jsonOrThrow<Preview>(
+        await fetch("/api/configuracion/colibly/routes/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            integrationId: selectedId,
+            routes: form.routes.map((r) => ({ name: r.name, words: r.words, accountIds: r.accountIds })),
+          }),
+        }),
+      );
+      setPreview(data);
+    } catch (err) {
+      toastError(err instanceof Error ? err.message : "No se pudo calcular la vista previa");
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
   async function retry(row: PushRow) {
     try {
       await jsonOrThrow(await fetch(`/api/configuracion/colibly/pushes/${row.id}/retry`, { method: "POST" }));
@@ -632,6 +846,17 @@ export function ColiblyView() {
       ),
     },
     { key: "account", header: "Cuenta", hideBelow: "md", render: (r) => r.accountName },
+    {
+      key: "destination",
+      header: "Grupo",
+      hideBelow: "md",
+      render: (r) => (
+        <div className="min-w-0">
+          <p>{r.destination ?? <span className="text-muted-darker">—</span>}</p>
+          {r.campaignName && <p className="text-xs text-muted-darker font-mono break-all">{r.campaignName}</p>}
+        </div>
+      ),
+    },
     { key: "executive", header: "Ejecutivo", hideBelow: "sm", render: (r) => r.executiveName ?? <span className="text-muted-darker">—</span> },
     {
       key: "label",
@@ -891,18 +1116,18 @@ export function ColiblyView() {
                   {form.recipientMode === "conversation" && (
                     <div className="flex flex-col sm:flex-row sm:items-end gap-3">
                       <FormField
-                        label="Grupo o chat"
-                        hint="Las 300 conversaciones más recientes de este número, grupos primero."
+                        label={form.routes.length ? "Grupo para todo lo demás" : "Grupo o chat"}
+                        hint={
+                          form.routes.length
+                            ? "Recibe los leads que no coinciden con ninguna regla de reparto (incluidos los que no tienen campaña)."
+                            : "Las 300 conversaciones más recientes de este número, grupos primero."
+                        }
                         className="flex-1"
                       >
                         {(id) => (
                           <SearchableSelect
                             id={id}
-                            options={
-                              form.conversationId && !conversations.some((c) => c.id === form.conversationId)
-                                ? [{ value: form.conversationId, label: form.conversationName ?? form.conversationId }, ...conversationOptions]
-                                : conversationOptions
-                            }
+                            options={conversationOptionsWith(form.conversationId, form.conversationName)}
                             value={form.conversationId ?? ""}
                             onChange={pickConversation}
                             placeholder={conversationsLoading ? "Cargando…" : "Elige un grupo o chat"}
@@ -924,51 +1149,19 @@ export function ColiblyView() {
 
                   <div className="space-y-3">
                     <div>
-                      <p className="text-sm font-medium text-foreground">Ejecutivos que reciben los leads</p>
+                      <p className="text-sm font-medium text-foreground">
+                        {routing && form.routes.length ? "Ejecutivos de \"todo lo demás\"" : "Ejecutivos que reciben los leads"}
+                      </p>
                       <p className="text-xs text-muted-darker">
                         Se turnan uno por uno: el primer lead al primero, el siguiente al segundo, y así. Usa {"{ejecutivo}"} en el
                         texto para arrobar al que le toca. Vacío = nadie se arroba.
                       </p>
                     </div>
-                    {form.executives.map((ex, i) => {
-                      const next = saved?.executives.length
-                        ? saved.executiveCursor % saved.executives.length === i
-                        : false;
-                      return (
-                        <div key={i} className="flex flex-col sm:flex-row sm:items-end gap-2">
-                          <FormField label={`Ejecutivo ${i + 1}`} className="flex-1">
-                            {(id) => (
-                              <Input id={id} value={ex.name} onChange={(e) => setExecutive(i, { name: e.target.value })} placeholder="Nombre" />
-                            )}
-                          </FormField>
-                          <FormField label="WhatsApp" hint={i === 0 ? "10 dígitos o con lada" : undefined} className="flex-1">
-                            {(id) => (
-                              <Input id={id} value={ex.phone} onChange={(e) => setExecutive(i, { phone: e.target.value })} inputMode="tel" placeholder="5512345678" />
-                            )}
-                          </FormField>
-                          <div className="flex items-center gap-2 sm:pb-1">
-                            {next && <Badge tone="accent" size="sm">Sigue</Badge>}
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              icon={Trash2}
-                              aria-label={`Quitar ejecutivo ${i + 1}`}
-                              onClick={() => set("executives", form.executives.filter((_, j) => j !== i))}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
-                    {form.executives.length < MAX_EXECUTIVES && (
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        icon={Plus}
-                        onClick={() => set("executives", [...form.executives, { name: "", phone: "" }])}
-                      >
-                        Agregar ejecutivo
-                      </Button>
-                    )}
+                    <ExecutivesEditor
+                      list={form.executives}
+                      nextIndex={nextIndexOf(saved?.executives, saved?.executiveCursor)}
+                      onChange={(list) => set("executives", list)}
+                    />
                   </div>
 
                   <FormField
@@ -1122,6 +1315,154 @@ export function ColiblyView() {
             </CardFooter>
           </Card>
 
+          {routing && (
+            <Card>
+              <CardBody className="space-y-5">
+                <div className="space-y-1">
+                  <CardTitle>Reparto por grupos</CardTitle>
+                  <p className="text-sm text-muted-darker">
+                    Cada lead va a un solo grupo según el nombre de la campaña o fuente de Facebook que abrió su chat. Gana la
+                    palabra que aparece primero en el nombre: en <span className="font-mono">oport_gral_sonomax7</span> manda{" "}
+                    <span className="font-mono">oport</span>. Una palabra también cuenta si es el inicio de otra (
+                    <span className="font-mono">oport</span> = <span className="font-mono">oportunidad</span>). Si ninguna palabra
+                    coincide, va a la primera regla que tenga la cuenta del lead; si tampoco, a &quot;todo lo demás&quot; (
+                    {form.conversationName ?? "el grupo de la tarjeta Mensaje"}).
+                  </p>
+                </div>
+
+                {form.routes.map((r, i) => (
+                  <div key={r.id} className="space-y-4 rounded-lg border border-border p-4">
+                    <div className="flex flex-col sm:flex-row sm:items-end gap-2">
+                      <FormField label={`Regla ${i + 1}`} className="flex-1">
+                        {(id) => (
+                          <Input id={id} value={r.name} maxLength={60} placeholder="ej. Veterinarios" onChange={(e) => setRoute(i, { name: e.target.value })} />
+                        )}
+                      </FormField>
+                      <div className="flex items-center gap-1 sm:pb-1">
+                        <Button variant="ghost" size="sm" icon={ArrowUp} aria-label="Subir regla" onClick={() => moveRoute(i, -1)} disabled={i === 0} />
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          icon={ArrowDown}
+                          aria-label="Bajar regla"
+                          onClick={() => moveRoute(i, 1)}
+                          disabled={i === form.routes.length - 1}
+                        />
+                        <Button variant="ghost" size="sm" icon={Trash2} aria-label={`Quitar regla ${i + 1}`} onClick={() => removeRoute(i)} />
+                      </div>
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <FormField label="Palabras en el nombre de la campaña" hint="Separadas por comas. Mayúsculas y acentos no importan.">
+                        {(id, describedBy) => (
+                          <WordsInput key={`${selectedId}-${r.id}`} id={id} describedBy={describedBy} words={r.words} onChange={(words) => setRoute(i, { words })} />
+                        )}
+                      </FormField>
+                      <FormField label="O por cuenta de WhatsApp" hint="Solo si ninguna palabra coincide con otra regla.">
+                        {(id) => (
+                          <MultiSelect id={id} options={accounts} value={r.accountIds} onChange={(v) => setRoute(i, { accountIds: v })} placeholder="Ninguna" />
+                        )}
+                      </FormField>
+                    </div>
+                    <FormField label="Grupo de Colibly">
+                      {(id) => (
+                        <SearchableSelect
+                          id={id}
+                          options={conversationOptionsWith(r.conversationId, r.conversationName)}
+                          value={r.conversationId ?? ""}
+                          onChange={(v) => setRoute(i, { conversationId: v || null, conversationName: conversations.find((c) => c.id === v)?.label ?? null })}
+                          placeholder={conversationsLoading ? "Cargando…" : "Elige un grupo o chat"}
+                          searchPlaceholder="Buscar por nombre o teléfono"
+                          disabled={conversationsLoading}
+                        />
+                      )}
+                    </FormField>
+                    <div className="space-y-2">
+                      <p className="text-sm font-medium text-foreground">Ejecutivos de este grupo</p>
+                      <ExecutivesEditor
+                        list={r.executives}
+                        nextIndex={nextIndexOf(saved?.routes.find((x) => x.id === r.id)?.executives, saved?.routes.find((x) => x.id === r.id)?.executiveCursor)}
+                        onChange={(list) => setRoute(i, { executives: list })}
+                      />
+                    </div>
+                    {!r.id.startsWith("new-") && (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={Send}
+                        onClick={() => void testRoute(r.id)}
+                        loading={testingRoute === r.id}
+                        disabled={busy}
+                        title="Guarda y manda un mensaje de prueba a este grupo con un lead reciente que caería aquí"
+                      >
+                        Probar este grupo
+                      </Button>
+                    )}
+                  </div>
+                ))}
+
+                <div className="flex flex-wrap gap-2">
+                  {form.routes.length < MAX_ROUTES && (
+                    <Button variant="secondary" size="sm" icon={Plus} onClick={addRoute}>
+                      Agregar regla
+                    </Button>
+                  )}
+                  <Button variant="secondary" size="sm" icon={Eye} onClick={() => void loadPreview()} loading={previewLoading}>
+                    Vista previa del reparto
+                  </Button>
+                  {form.routes.length > 0 && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={Send}
+                      onClick={() => void testRoute("fallback")}
+                      loading={testingRoute === "fallback"}
+                      disabled={busy}
+                    >
+                      Probar &quot;todo lo demás&quot;
+                    </Button>
+                  )}
+                </div>
+
+                {preview && (
+                  <div className="space-y-2">
+                    <p className="text-sm text-muted-darker">
+                      Con las reglas en pantalla, así se habrían repartido los{" "}
+                      <span className="font-mono text-foreground">{preview.total}</span> leads calificados de los últimos {preview.days} días
+                      (enviados o no). No manda nada.
+                    </p>
+                    <div className="divide-y divide-border rounded-lg border border-border">
+                      {preview.items.map((it) => {
+                        const route = it.routeIndex >= 0 ? form.routes[it.routeIndex] : null;
+                        const group = route ? route.conversationName : form.conversationName;
+                        return (
+                          <div key={it.routeIndex} className="p-3 space-y-1">
+                            <div className="flex flex-wrap items-baseline justify-between gap-2">
+                              <p className="font-medium text-foreground">
+                                {route ? route.name || `Regla ${it.routeIndex + 1}` : "Todo lo demás"}
+                                {group && <span className="text-muted-darker font-normal"> → {group}</span>}
+                              </p>
+                              <span className="font-mono text-foreground">{it.count}</span>
+                            </div>
+                            {it.campaigns.length > 0 && (
+                              <p className="text-xs text-muted-darker font-mono break-words">
+                                {it.campaigns.map((c) => `${c.name} (${c.count})`).join(" · ")}
+                                {it.moreCampaigns > 0 ? ` · y ${it.moreCampaigns} más` : ""}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </CardBody>
+              <CardFooter className="flex justify-end">
+                <Button icon={Save} onClick={() => void save()} loading={saving && !testing}>
+                  Guardar configuración
+                </Button>
+              </CardFooter>
+            </Card>
+          )}
         </>
       )}
 

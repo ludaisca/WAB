@@ -5,8 +5,17 @@ import { prisma } from "@/lib/prisma";
 import { encrypt } from "@/lib/crypto";
 import { getUserAccountIds } from "@/lib/shared-accounts";
 import { colibly } from "@/lib/colibly/client";
-import { configProblem } from "@/lib/colibly/push";
-import { COLIBLY_LABELS, MAX_EXECUTIVES, MESSAGE_TEXT_MAX, VALUE_SOURCES, isQrChannel } from "@/lib/colibly/shared";
+import { configProblem, loadRoutes } from "@/lib/colibly/push";
+import {
+  COLIBLY_LABELS,
+  MAX_EXECUTIVES,
+  MAX_ROUTES,
+  MAX_ROUTE_WORDS,
+  MESSAGE_TEXT_MAX,
+  VALUE_SOURCES,
+  isQrChannel,
+  parseRouteWords,
+} from "@/lib/colibly/shared";
 import { MASK, coliblyErrorResponse, requireAdmin, serializeIntegration } from "@/lib/colibly/admin";
 
 async function stats(integrationId: string) {
@@ -29,7 +38,9 @@ async function handleGET() {
     if ("response" in gate) return gate.response;
     const rows = await prisma.coliblyIntegration.findMany({ where: { userId: gate.userId }, orderBy: { createdAt: "asc" } });
     return NextResponse.json({
-      items: await Promise.all(rows.map(async (i) => ({ integration: serializeIntegration(i), stats: await stats(i.id) }))),
+      items: await Promise.all(
+        rows.map(async (i) => ({ integration: serializeIntegration(i, await loadRoutes(i.id)), stats: await stats(i.id) })),
+      ),
     });
   } catch (error) {
     return coliblyErrorResponse(error);
@@ -90,6 +101,38 @@ async function handleDELETE(req: Request) {
 const labelValues = COLIBLY_LABELS.map((l) => l.value) as [string, ...string[]];
 const sourceValues = VALUE_SOURCES.map((s) => s.value) as [string, ...string[]];
 
+const executivesSchema = z
+  .array(z.object({ name: z.string().trim().max(60), phone: z.string().trim().max(30) }))
+  .max(MAX_EXECUTIVES);
+
+/** Limpia la lista de ejecutivos; devuelve el error si un número no alcanza 10 dígitos. */
+function cleanExecutives(raw: z.infer<typeof executivesSchema>): { list: { name: string; phone: string }[] } | { error: string } {
+  const list = raw.map((e) => ({ name: e.name, phone: e.phone.replace(/\D/g, "") })).filter((e) => e.name || e.phone);
+  const bad = list.find((e) => e.phone.length < 10);
+  if (bad) return { error: `El número de ${bad.name || "un ejecutivo"} debe tener al menos 10 dígitos` };
+  return { list };
+}
+
+const routeSchema = z.object({
+  id: z.string().max(64).optional(),
+  name: z.string().trim().min(1, "Ponle nombre a cada regla").max(60),
+  words: z.array(z.string().max(60)).max(MAX_ROUTE_WORDS),
+  accountIds: z.array(z.string()).max(200),
+  conversationId: z.string().max(64).nullable(),
+  conversationName: z.string().max(200).nullable().optional(),
+  executives: executivesSchema,
+});
+
+interface RouteInput {
+  id?: string;
+  name: string;
+  words: string[];
+  accountIds: string[];
+  conversationId: string;
+  conversationName: string | null;
+  executives: { name: string; phone: string }[];
+}
+
 const patchSchema = z.object({
   // Sin id = primera configuración (aún no hay ningún envío).
   id: z.string().max(64).optional(),
@@ -104,10 +147,8 @@ const patchSchema = z.object({
   conversationId: z.string().max(64).nullable().optional(),
   conversationName: z.string().max(200).nullable().optional(),
   messageText: z.string().max(MESSAGE_TEXT_MAX).nullable().optional(),
-  executives: z
-    .array(z.object({ name: z.string().trim().max(60), phone: z.string().trim().max(30) }))
-    .max(MAX_EXECUTIVES)
-    .optional(),
+  executives: executivesSchema.optional(),
+  routes: z.array(routeSchema).max(MAX_ROUTES).optional(),
   templateName: z.string().max(512).nullable().optional(),
   templateLanguage: z.string().max(15).nullable().optional(),
   templateValues: z
@@ -147,18 +188,42 @@ async function handlePATCH(req: Request) {
     }
 
     if (body.executives !== undefined) {
-      const list = body.executives
-        .map((e) => ({ name: e.name, phone: e.phone.replace(/\D/g, "") }))
-        .filter((e) => e.name || e.phone);
-      const bad = list.find((e) => e.phone.length < 10);
-      if (bad) return NextResponse.json({ error: `El número de ${bad.name || "un ejecutivo"} debe tener al menos 10 dígitos` }, { status: 400 });
+      const cleaned = cleanExecutives(body.executives);
+      if ("error" in cleaned) return NextResponse.json({ error: cleaned.error }, { status: 400 });
+      const list = cleaned.list;
       data.executives = list;
       // Si cambia la lista, el turno vuelve a empezar por el primero.
       if (JSON.stringify(list) !== JSON.stringify(current?.executives ?? [])) data.executiveCursor = 0;
     }
 
+    const own = new Set(await getUserAccountIds(gate.userId));
+
+    // Reglas de reparto: se validan todas antes de tocar nada.
+    let routes: RouteInput[] | null = null;
+    if (body.routes !== undefined) {
+      routes = [];
+      for (const r of body.routes) {
+        const words = parseRouteWords(r.words.join(" "));
+        if (words.length === 0 && r.accountIds.length === 0) {
+          return NextResponse.json({ error: `La regla "${r.name}" necesita palabras de campaña o cuentas` }, { status: 400 });
+        }
+        if (!r.conversationId) return NextResponse.json({ error: `Elige el grupo de la regla "${r.name}"` }, { status: 400 });
+        if (r.accountIds.some((id) => !own.has(id))) return NextResponse.json({ error: "Cuenta inválida" }, { status: 400 });
+        const cleaned = cleanExecutives(r.executives);
+        if ("error" in cleaned) return NextResponse.json({ error: `${r.name}: ${cleaned.error}` }, { status: 400 });
+        routes.push({
+          id: r.id,
+          name: r.name,
+          words,
+          accountIds: r.accountIds,
+          conversationId: r.conversationId,
+          conversationName: r.conversationName ?? null,
+          executives: cleaned.list,
+        });
+      }
+    }
+
     if (body.accountIds !== undefined) {
-      const own = new Set(await getUserAccountIds(gate.userId));
       if (body.accountIds.some((id) => !own.has(id))) return NextResponse.json({ error: "Cuenta inválida" }, { status: 400 });
       data.accountIds = body.accountIds;
     }
@@ -216,6 +281,8 @@ async function handlePATCH(req: Request) {
       ? await prisma.coliblyIntegration.update({ where: { id: current.id }, data })
       : await prisma.coliblyIntegration.create({ data: { userId: gate.userId, ...data } });
 
+    if (routes) await saveRoutes(saved.id, routes);
+
     // La llave es una sola para todos los envíos del admin.
     if (data.apiKey !== undefined && others.length > 0) {
       await prisma.coliblyIntegration.updateMany({
@@ -233,16 +300,51 @@ async function handlePATCH(req: Request) {
       if (problem) {
         const off = await prisma.coliblyIntegration.update({ where: { id: saved.id }, data: { enabled: false } });
         return NextResponse.json(
-          { error: `No se puede encender: ${problem}`, integration: serializeIntegration(off), stats: await stats(off.id) },
+          { error: `No se puede encender: ${problem}`, integration: serializeIntegration(off, await loadRoutes(off.id)), stats: await stats(off.id) },
           { status: 400 },
         );
       }
     }
 
-    return NextResponse.json({ integration: serializeIntegration(saved), stats: await stats(saved.id) });
+    return NextResponse.json({ integration: serializeIntegration(saved, await loadRoutes(saved.id)), stats: await stats(saved.id) });
   } catch (error) {
     return coliblyErrorResponse(error);
   }
+}
+
+/**
+ * Reemplaza las reglas del envío por la lista recibida, en ese orden. Las que
+ * conservan id se actualizan (y su turno solo vuelve a empezar si cambian sus
+ * ejecutivos); las que ya no vienen se borran. El historial no se toca: los
+ * envíos guardan su propio grupo.
+ */
+async function saveRoutes(
+  integrationId: string,
+  routes: RouteInput[],
+) {
+  const existing = await prisma.coliblyRoute.findMany({ where: { integrationId } });
+  const byId = new Map(existing.map((r) => [r.id, r]));
+  const keep = new Set(routes.map((r) => r.id).filter((id): id is string => Boolean(id && byId.has(id))));
+  await prisma.$transaction([
+    prisma.coliblyRoute.deleteMany({ where: { integrationId, id: { notIn: [...keep] } } }),
+    ...routes.map((r, position) => {
+      const fields = {
+        position,
+        name: r.name,
+        words: r.words,
+        accountIds: r.accountIds,
+        conversationId: r.conversationId,
+        conversationName: r.conversationName,
+        executives: r.executives,
+      };
+      const prev = r.id ? byId.get(r.id) : undefined;
+      if (prev) {
+        const reset = JSON.stringify(r.executives) !== JSON.stringify(prev.executives ?? []);
+        return prisma.coliblyRoute.update({ where: { id: prev.id }, data: { ...fields, ...(reset ? { executiveCursor: 0 } : {}) } });
+      }
+      return prisma.coliblyRoute.create({ data: { integrationId, ...fields } });
+    }),
+  ]);
 }
 
 export const GET = withMaintenanceGuard(handleGET);

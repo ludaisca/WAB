@@ -7,19 +7,21 @@
 // chat previo con el lead). No se crean contactos, etiquetas ni notas allá. Cada paso ya hecho se
 // guarda en ColiblyLeadPush, así un reintento retoma donde se quedó y nunca
 // repite la nota ni el mensaje (el mensaje además lleva Idempotency-Key).
-import { Prisma, type ColiblyIntegration, type ColiblyLeadPush } from "@prisma/client";
+import { Prisma, type ColiblyIntegration, type ColiblyLeadPush, type ColiblyRoute } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/crypto";
 import { getUserAccountIds } from "@/lib/shared-accounts";
 import { formatLeadId } from "@/lib/whatsapp/lead-id";
 import { isFallbackName } from "@/lib/whatsapp/contact-name";
 import { ensurePublicChatToken, publicChatUrl } from "@/lib/whatsapp/chat-public-link";
+import { fetchChatAttributions } from "@/lib/whatsapp/chat-attribution";
 import { ColiblyError, colibly } from "./client";
 import {
   LABEL_TEXT,
   MESSAGE_TEXT_MAX,
   TEXT_VARIABLES,
   isQrChannel,
+  matchRoute,
   mentionNumber,
   parseExecutives,
   type Executive,
@@ -43,6 +45,7 @@ export const LEAD_INCLUDE = {
   chat: {
     select: {
       id: true,
+      accountId: true,
       remoteJid: true,
       name: true,
       account: { select: { name: true, leadIdPrefix: true } },
@@ -62,6 +65,8 @@ export interface LeadData {
   summary: string;
   scorerName: string;
   accountName: string;
+  /** Campaña o fuente de Facebook que abrió el chat ("" si no hay). */
+  campaignName: string;
   details: Record<string, unknown>;
   chatId: string;
   /** Ejecutivo en turno para este lead (null si no hay ejecutivos configurados). */
@@ -88,6 +93,7 @@ export function buildLeadData(ls: LeadScoreWithChat): LeadData {
     summary: ls.summary,
     scorerName: ls.scorer.name,
     accountName: chat.account.name,
+    campaignName: "",
     details,
     chatId: chat.id,
     executive: null,
@@ -110,6 +116,7 @@ async function resolveValue(source: string, lead: LeadData, fixedText: string): 
     case "presupuesto":
       return str(lead.details[source]);
     case "account_name": return lead.accountName;
+    case "campaign": return lead.campaignName;
     case "public_link": return publicChatUrl(await ensurePublicChatToken(lead.chatId));
     case "fixed": return fixedText;
     case "ejecutivo": return lead.executive ? `@${mentionNumber(lead.executive.phone)}` : "";
@@ -173,6 +180,56 @@ export async function nextExecutive(integration: ColiblyIntegration, peek = fals
     select: { executiveCursor: true },
   });
   return list[(updated.executiveCursor - 1) % list.length];
+}
+
+/** Igual que nextExecutive, con el turno propio de una regla de reparto. */
+async function nextRouteExecutive(route: ColiblyRoute, peek = false): Promise<Executive | null> {
+  const list = parseExecutives(route.executives);
+  if (list.length === 0) return null;
+  if (peek) return list[route.executiveCursor % list.length];
+  const updated = await prisma.coliblyRoute.update({
+    where: { id: route.id },
+    data: { executiveCursor: { increment: 1 } },
+    select: { executiveCursor: true },
+  });
+  return list[(updated.executiveCursor - 1) % list.length];
+}
+
+/** Las reglas solo aplican a números por QR que mandan a un grupo o chat fijo. */
+export function usesRoutes(integration: ColiblyIntegration): boolean {
+  return isQrChannel(integration.channelKind) && integration.recipientMode === "conversation";
+}
+
+export async function loadRoutes(integrationId: string): Promise<ColiblyRoute[]> {
+  return prisma.coliblyRoute.findMany({ where: { integrationId }, orderBy: [{ position: "asc" }, { createdAt: "asc" }] });
+}
+
+export interface Destination {
+  route: ColiblyRoute | null;
+  conversationId: string | null;
+  conversationName: string | null;
+}
+
+/** Grupo al que va un lead: el de la regla que coincide o, si ninguna, el del envío. */
+export function destinationFor(
+  integration: ColiblyIntegration,
+  routes: ColiblyRoute[],
+  lead: { campaignName: string; accountId: string },
+): Destination {
+  const route = usesRoutes(integration) ? matchRoute(routes, lead) : null;
+  if (route) return { route, conversationId: route.conversationId, conversationName: route.conversationName };
+  return usesRoutes(integration)
+    ? { route: null, conversationId: integration.conversationId, conversationName: integration.conversationName }
+    : { route: null, conversationId: null, conversationName: null };
+}
+
+/** Ejecutivo en turno del destino (regla o envío). `peek` no avanza el turno. */
+export function executiveFor(integration: ColiblyIntegration, dest: Destination, peek = false): Promise<Executive | null> {
+  return dest.route ? nextRouteExecutive(dest.route, peek) : nextExecutive(integration, peek);
+}
+
+export async function campaignNameOf(chatId: string): Promise<string> {
+  return (await fetchChatAttributions([chatId])).get(chatId)?.name ?? "";
 }
 
 function executiveOf(push: ColiblyLeadPush): Executive | null {
@@ -281,7 +338,9 @@ async function runPush(
   lead: LeadData,
 ): Promise<void> {
   if (push.coliblyMessageId) return;
-  const messageId = await sendConfiguredMessage(apiKey, integration, lead, `wab-${push.id}-message`);
+  // QR a grupo: al grupo que se eligió al crear el envío (regla o "todo lo demás").
+  const override = usesRoutes(integration) && push.conversationId ? { conversationId: push.conversationId } : undefined;
+  const messageId = await sendConfiguredMessage(apiKey, integration, lead, `wab-${push.id}-message`, override);
   await prisma.coliblyLeadPush.update({ where: { id: push.id }, data: { coliblyMessageId: messageId } });
 }
 
@@ -343,6 +402,7 @@ export async function runColiblyIntegration(integration: ColiblyIntegration): Pr
   const accountIds = await scopeAccountIds(integration);
   if (accountIds.length === 0) return { sent: 0, failed: 0, skipped: "Sin cuentas de WhatsApp en el alcance" };
 
+  const routes = usesRoutes(integration) ? await loadRoutes(integration.id) : [];
   const now = Date.now();
   let sent = 0;
   let failed = 0;
@@ -371,7 +431,8 @@ export async function runColiblyIntegration(integration: ColiblyIntegration): Pr
       });
       continue;
     }
-    const r = await processOne(apiKey, integration, push, { ...buildLeadData(ls), executive: executiveOf(push) });
+    const lead = { ...buildLeadData(ls), campaignName: push.campaignName ?? "", executive: executiveOf(push) };
+    const r = await processOne(apiKey, integration, push, lead);
     budget--;
     if (r.ok) sent++;
     else {
@@ -403,12 +464,14 @@ export async function runColiblyIntegration(integration: ColiblyIntegration): Pr
       include: LEAD_INCLUDE,
     });
 
+    const attributions = await fetchChatAttributions(candidates.map((c) => c.chatId));
     const seen = new Set<string>();
     for (const ls of candidates) {
       if (budget <= 0) break;
       if (seen.has(ls.chatId)) continue; // un chat puede tener varios calificadores
       seen.add(ls.chatId);
-      const lead = buildLeadData(ls);
+      const lead = { ...buildLeadData(ls), campaignName: attributions.get(ls.chatId)?.name ?? "" };
+      const dest = destinationFor(integration, routes, { campaignName: lead.campaignName, accountId: ls.chat.accountId });
 
       let push: ColiblyLeadPush;
       try {
@@ -420,6 +483,11 @@ export async function runColiblyIntegration(integration: ColiblyIntegration): Pr
             label: ls.label,
             score: ls.score,
             phone: lead.phone,
+            campaignName: lead.campaignName || null,
+            routeId: dest.route?.id ?? null,
+            routeName: dest.route?.name ?? null,
+            conversationId: dest.conversationId,
+            conversationName: dest.conversationName,
           },
         });
       } catch (err) {
@@ -429,7 +497,7 @@ export async function runColiblyIntegration(integration: ColiblyIntegration): Pr
       }
 
       // El turno se toma solo cuando el envío ya es nuestro, para no saltarse a nadie.
-      lead.executive = await nextExecutive(integration);
+      lead.executive = await executiveFor(integration, dest);
       if (lead.executive) {
         push = await prisma.coliblyLeadPush.update({
           where: { id: push.id },
