@@ -14,7 +14,14 @@ const TOP_CAMPAIGNS = 8;
 const bodySchema = z.object({
   integrationId: z.string().max(64),
   routes: z
-    .array(z.object({ name: z.string().max(60), words: z.array(z.string().max(60)).max(60), accountIds: z.array(z.string()).max(200) }))
+    .array(
+      z.object({
+        name: z.string().max(60),
+        words: z.array(z.string().max(60)).max(60),
+        firstWordOnly: z.boolean().optional(),
+        accountIds: z.array(z.string()).max(200),
+      }),
+    )
     .max(MAX_ROUTES),
 });
 
@@ -35,6 +42,7 @@ async function handlePOST(req: Request) {
       id: String(i),
       name: r.name,
       words: parseRouteWords(r.words.join(" ")),
+      firstWordOnly: r.firstWordOnly ?? false,
       accountIds: r.accountIds,
     }));
     const accountIds = await scopeAccountIds(integration);

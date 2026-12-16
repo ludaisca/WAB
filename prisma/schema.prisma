@@ -1396,6 +1396,9 @@ model ColiblyIntegration {
   // Reglas de reparto (solo QR + grupo): cada lead va al grupo de la regla que
   // coincide; si ninguna, al grupo y ejecutivos de arriba ("todo lo demás").
   routes           ColiblyRoute[]
+  // Leads que no coinciden con ninguna regla: "send" = al grupo de arriba;
+  // "skip" = no se mandan (quedan en el historial como SKIPPED).
+  fallbackMode     String             @default("send")
 
   @@index([userId])
   @@map("colibly_integrations")
@@ -1412,6 +1415,8 @@ model ColiblyRoute {
   position         Int                @default(0)
   name             String
   words            String[]           @default([])
+  // true = las palabras solo cuentan si son la primera palabra del nombre.
+  firstWordOnly    Boolean            @default(false)
   accountIds       String[]           @default([])
   conversationId   String
   conversationName String?
@@ -1426,7 +1431,8 @@ model ColiblyRoute {
 
 // Un envío por (integración, chat): el @@unique es lo que garantiza que un
 // lead nunca se manda dos veces aunque lo recalifiquen o corran dos ticks.
-// status: PENDING | SENT | FAILED. coliblyMessageId se guarda al enviar, así
+// status: PENDING | SENT | FAILED | SKIPPED (no coincidió con ninguna regla
+// y el envío está en "no mandar"; no bloquea a otros envíos del admin). coliblyMessageId se guarda al enviar, así
 // un reintento nunca repite el mensaje (además lleva Idempotency-Key).
 model ColiblyLeadPush {
   id               String             @id @default(cuid())

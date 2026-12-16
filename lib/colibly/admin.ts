@@ -22,6 +22,7 @@ export function serializeRoute(r: ColiblyRoute) {
     id: r.id,
     name: r.name,
     words: r.words,
+    firstWordOnly: r.firstWordOnly,
     accountIds: r.accountIds,
     conversationId: r.conversationId,
     conversationName: r.conversationName,
@@ -59,6 +60,7 @@ export function serializeIntegration(i: ColiblyIntegration | null, routes: Colib
     includeExisting: i.includeExisting,
     lastRunAt: i.lastRunAt?.toISOString() ?? null,
     lastError: i.lastError,
+    fallbackMode: i.fallbackMode === "skip" ? "skip" : "send",
     routes: routes.map(serializeRoute),
   };
 }

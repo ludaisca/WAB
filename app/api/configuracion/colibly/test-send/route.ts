@@ -67,7 +67,8 @@ async function handlePOST(req: Request) {
 
     const routes = usesRoutes(integration) ? await loadRoutes(integration.id) : [];
     // Con reglas, el botón general prueba "todo lo demás" (grupo y turno del envío).
-    if (!body.routeId && routes.length) body.routeId = "fallback";
+    // Si "todo lo demás" no se manda, prueba la primera regla.
+    if (!body.routeId && routes.length) body.routeId = integration.fallbackMode === "skip" ? routes[0].id : "fallback";
     const targetRoute = body.routeId && body.routeId !== "fallback" ? routes.find((r) => r.id === body.routeId) : null;
     if (body.routeId && body.routeId !== "fallback" && !targetRoute) {
       return NextResponse.json({ error: "Guarda primero la regla para probarla" }, { status: 400 });

@@ -133,6 +133,8 @@ export function sanitizeTemplateParam(value: string): string {
 // ── Reparto por reglas ──────────────────────────────────────────────────────
 
 export const MAX_ROUTES = 20;
+
+export type FallbackMode = "send" | "skip";
 export const MAX_ROUTE_WORDS = 30;
 
 export interface RouteRule {
@@ -140,6 +142,8 @@ export interface RouteRule {
   name: string;
   /** Palabras (o inicio de palabra) a buscar en el nombre de la campaña. */
   words: string[];
+  /** Solo cuenta la primera palabra del nombre ("oport_gral_x" → "oport"). */
+  firstWordOnly?: boolean;
   /** Cuentas de WhatsApp cuyos leads van a esta regla. */
   accountIds: string[];
 }
@@ -172,7 +176,7 @@ export function matchRoute<R extends RouteRule>(
   for (const route of routes) {
     const words = route.words.flatMap(campaignTokens);
     if (words.length === 0) continue;
-    const pos = tokens.findIndex((t) => words.some((w) => t.startsWith(w)));
+    const pos = (route.firstWordOnly ? tokens.slice(0, 1) : tokens).findIndex((t) => words.some((w) => t.startsWith(w)));
     if (pos !== -1 && pos < bestPos) {
       best = route;
       bestPos = pos;

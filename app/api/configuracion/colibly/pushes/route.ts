@@ -22,7 +22,7 @@ async function handleGET(req: Request) {
 
     const where = {
       integrationId: integration.id,
-      ...(status && ["SENT", "FAILED", "PENDING"].includes(status) ? { status } : {}),
+      ...(status && ["SENT", "FAILED", "PENDING", "SKIPPED"].includes(status) ? { status } : {}),
     };
     const [rows, total] = await Promise.all([
       prisma.coliblyLeadPush.findMany({

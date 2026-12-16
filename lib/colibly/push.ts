@@ -208,6 +208,8 @@ export interface Destination {
   route: ColiblyRoute | null;
   conversationId: string | null;
   conversationName: string | null;
+  /** No coincide con ninguna regla y el envío no manda "todo lo demás". */
+  skip?: boolean;
 }
 
 /** Grupo al que va un lead: el de la regla que coincide o, si ninguna, el del envío. */
@@ -218,6 +220,9 @@ export function destinationFor(
 ): Destination {
   const route = usesRoutes(integration) ? matchRoute(routes, lead) : null;
   if (route) return { route, conversationId: route.conversationId, conversationName: route.conversationName };
+  if (usesRoutes(integration) && integration.fallbackMode === "skip" && routes.length > 0) {
+    return { route: null, conversationId: null, conversationName: null, skip: true };
+  }
   return usesRoutes(integration)
     ? { route: null, conversationId: integration.conversationId, conversationName: integration.conversationName }
     : { route: null, conversationId: null, conversationName: null };
@@ -455,8 +460,13 @@ export async function runColiblyIntegration(integration: ColiblyIntegration): Pr
           isGroup: false,
           OR: [{ contact: null }, { contact: { blockedAt: null } }],
           // Una sola vez por chat entre TODOS los envíos del admin: si una cuenta
-          // cambia de envío, sus leads ya mandados no se repiten en el nuevo.
-          coliblyPushes: { none: { integration: { userId: integration.userId } } },
+          // cambia de envío, sus leads ya mandados no se repiten en el nuevo. Un
+          // SKIPPED de otro envío no cuenta (ese envío no lo mandó); uno de este
+          // mismo envío sí, o volvería a salir en cada corrida.
+          AND: [
+            { coliblyPushes: { none: { integration: { userId: integration.userId }, status: { not: "SKIPPED" } } } },
+            { coliblyPushes: { none: { integrationId: integration.id } } },
+          ],
         },
       },
       orderBy: { updatedAt: "asc" },
@@ -472,6 +482,30 @@ export async function runColiblyIntegration(integration: ColiblyIntegration): Pr
       seen.add(ls.chatId);
       const lead = { ...buildLeadData(ls), campaignName: attributions.get(ls.chatId)?.name ?? "" };
       const dest = destinationFor(integration, routes, { campaignName: lead.campaignName, accountId: ls.chat.accountId });
+
+      // No coincide con ninguna regla: se registra como omitido (sin llamar a
+      // Colibly ni gastar turno) para que no vuelva a evaluarse cada corrida.
+      if (dest.skip) {
+        try {
+          await prisma.coliblyLeadPush.create({
+            data: {
+              integrationId: integration.id,
+              chatId: ls.chatId,
+              scorerId: ls.scorerId,
+              label: ls.label,
+              score: ls.score,
+              phone: lead.phone,
+              campaignName: lead.campaignName || null,
+              status: "SKIPPED",
+              retryable: false,
+              error: lead.campaignName ? "La campaña no coincide con ninguna regla" : "Sin campaña: no coincide con ninguna regla",
+            },
+          });
+        } catch (err) {
+          if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002")) throw err;
+        }
+        continue;
+      }
 
       let push: ColiblyLeadPush;
       try {

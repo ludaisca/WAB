@@ -51,6 +51,7 @@ interface RouteForm {
   id: string;
   name: string;
   words: string[];
+  firstWordOnly: boolean;
   accountIds: string[];
   conversationId: string | null;
   conversationName: string | null;
@@ -98,6 +99,7 @@ interface Integration {
   includeExisting: boolean;
   lastRunAt: string | null;
   lastError: string | null;
+  fallbackMode: "send" | "skip";
   routes: RouteForm[];
 }
 
@@ -125,7 +127,7 @@ interface PushRow {
   phone: string;
   label: string;
   score: number;
-  status: "SENT" | "FAILED" | "PENDING";
+  status: "SENT" | "FAILED" | "PENDING" | "SKIPPED";
   attempts: number;
   retryable: boolean;
   error: string | null;
@@ -138,7 +140,7 @@ interface PushRow {
   sentAt: string | null;
 }
 
-type Stats = Record<"SENT" | "FAILED" | "PENDING", number>;
+type Stats = Record<"SENT" | "FAILED" | "PENDING" | "SKIPPED", number>;
 
 interface Item {
   integration: Integration;
@@ -172,6 +174,7 @@ const DEFAULTS: Integration = {
   includeExisting: false,
   lastRunAt: null,
   lastError: null,
+  fallbackMode: "send",
   routes: [],
 };
 
@@ -255,10 +258,11 @@ function nextIndexOf(list: Executive[] | undefined, cursor: number | undefined):
   return list?.length ? (cursor ?? 0) % list.length : -1;
 }
 
-const STATUS_BADGE: Record<PushRow["status"], { tone: "success" | "danger" | "warning"; text: string }> = {
+const STATUS_BADGE: Record<PushRow["status"], { tone: "success" | "danger" | "warning" | "neutral"; text: string }> = {
   SENT: { tone: "success", text: "Enviado" },
   FAILED: { tone: "danger", text: "Error" },
   PENDING: { tone: "warning", text: "Pendiente" },
+  SKIPPED: { tone: "neutral", text: "No se mandó" },
 };
 
 const KIND_TEXT: Record<string, string> = { api: "API", coexistence: "API + app", qr: "QR" };
@@ -294,7 +298,7 @@ export function ColiblyView() {
   const [newName, setNewName] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [stats, setStats] = useState<Stats>({ SENT: 0, FAILED: 0, PENDING: 0 });
+  const [stats, setStats] = useState<Stats>({ SENT: 0, FAILED: 0, PENDING: 0, SKIPPED: 0 });
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -334,7 +338,7 @@ export function ColiblyView() {
       setItems((list) =>
         list.some((x) => x.integration.id === i.id)
           ? list.map((x) => (x.integration.id === i.id ? { integration: i, stats: s ?? x.stats } : x))
-          : [...list, { integration: i, stats: s ?? { SENT: 0, FAILED: 0, PENDING: 0 } }],
+          : [...list, { integration: i, stats: s ?? { SENT: 0, FAILED: 0, PENDING: 0, SKIPPED: 0 } }],
       );
     }
   }, []);
@@ -460,7 +464,17 @@ export function ColiblyView() {
       ...f,
       routes: [
         ...f.routes,
-        { id: `new-${newRouteSeq}`, name: "", words: [], accountIds: [], conversationId: null, conversationName: null, executives: [], executiveCursor: 0 },
+        {
+          id: `new-${newRouteSeq}`,
+          name: "",
+          words: [],
+          firstWordOnly: true,
+          accountIds: [],
+          conversationId: null,
+          conversationName: null,
+          executives: [],
+          executiveCursor: 0,
+        },
       ],
     }));
     setPreview(null);
@@ -676,11 +690,13 @@ export function ColiblyView() {
                     id: r.id.startsWith("new-") ? undefined : r.id,
                     name: r.name,
                     words: r.words,
+                    firstWordOnly: r.firstWordOnly,
                     accountIds: r.accountIds,
                     conversationId: r.conversationId,
                     conversationName: r.conversationName,
                     executives: r.executives,
                   })),
+                  fallbackMode: form.fallbackMode,
                 }
               : {}),
           }),
@@ -802,7 +818,7 @@ export function ColiblyView() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             integrationId: selectedId,
-            routes: form.routes.map((r) => ({ name: r.name, words: r.words, accountIds: r.accountIds })),
+            routes: form.routes.map((r) => ({ name: r.name, words: r.words, firstWordOnly: r.firstWordOnly, accountIds: r.accountIds })),
           }),
         }),
       );
@@ -969,6 +985,11 @@ export function ColiblyView() {
             <span>
               Pendientes <span className="font-mono text-foreground">{stats.PENDING}</span>
             </span>
+            {(stats.SKIPPED ?? 0) > 0 && (
+              <span>
+                No se mandaron (sin regla) <span className="font-mono text-foreground">{stats.SKIPPED}</span>
+              </span>
+            )}
             {saved?.lastRunAt && (
               <span className="text-muted-darker">
                 Última corrida{" "}
@@ -1116,11 +1137,13 @@ export function ColiblyView() {
                   {form.recipientMode === "conversation" && (
                     <div className="flex flex-col sm:flex-row sm:items-end gap-3">
                       <FormField
-                        label={form.routes.length ? "Grupo para todo lo demás" : "Grupo o chat"}
+                        label={form.routes.length && form.fallbackMode === "send" ? "Grupo para todo lo demás" : "Grupo o chat"}
                         hint={
-                          form.routes.length
+                          form.routes.length && form.fallbackMode === "send"
                             ? "Recibe los leads que no coinciden con ninguna regla de reparto (incluidos los que no tienen campaña)."
-                            : "Las 300 conversaciones más recientes de este número, grupos primero."
+                            : form.routes.length
+                              ? "Se usa para el mensaje de prueba. Con reglas, cada lead va al grupo de su regla."
+                              : "Las 300 conversaciones más recientes de este número, grupos primero."
                         }
                         className="flex-1"
                       >
@@ -1150,7 +1173,11 @@ export function ColiblyView() {
                   <div className="space-y-3">
                     <div>
                       <p className="text-sm font-medium text-foreground">
-                        {routing && form.routes.length ? "Ejecutivos de \"todo lo demás\"" : "Ejecutivos que reciben los leads"}
+                        {routing && form.routes.length
+                          ? form.fallbackMode === "skip"
+                            ? "Ejecutivos sin regla (no se usan: cada regla tiene los suyos)"
+                            : "Ejecutivos de \"todo lo demás\""
+                          : "Ejecutivos que reciben los leads"}
                       </p>
                       <p className="text-xs text-muted-darker">
                         Se turnan uno por uno: el primer lead al primero, el siguiente al segundo, y así. Usa {"{ejecutivo}"} en el
@@ -1325,10 +1352,26 @@ export function ColiblyView() {
                     palabra que aparece primero en el nombre: en <span className="font-mono">oport_gral_sonomax7</span> manda{" "}
                     <span className="font-mono">oport</span>. Una palabra también cuenta si es el inicio de otra (
                     <span className="font-mono">oport</span> = <span className="font-mono">oportunidad</span>). Si ninguna palabra
-                    coincide, va a la primera regla que tenga la cuenta del lead; si tampoco, a &quot;todo lo demás&quot; (
-                    {form.conversationName ?? "el grupo de la tarjeta Mensaje"}).
+                    coincide, va a la primera regla que tenga la cuenta del lead.
                   </p>
                 </div>
+
+                <FormField label="Leads que no coinciden con ninguna regla" hint="Incluye los leads sin campaña.">
+                  {(id, describedBy) => (
+                    <Select
+                      id={id}
+                      aria-describedby={describedBy}
+                      value={form.fallbackMode}
+                      onChange={(e) => {
+                        set("fallbackMode", e.target.value === "skip" ? "skip" : "send");
+                        setPreview(null);
+                      }}
+                    >
+                      <option value="skip">No mandarlos</option>
+                      <option value="send">Mandarlos a {form.conversationName ?? "el grupo de la tarjeta Mensaje"}</option>
+                    </Select>
+                  )}
+                </FormField>
 
                 {form.routes.map((r, i) => (
                   <div key={r.id} className="space-y-4 rounded-lg border border-border p-4">
@@ -1351,6 +1394,12 @@ export function ColiblyView() {
                         <Button variant="ghost" size="sm" icon={Trash2} aria-label={`Quitar regla ${i + 1}`} onClick={() => removeRoute(i)} />
                       </div>
                     </div>
+                    <Checkbox
+                      label="Solo la primera palabra del nombre"
+                      description="Encendido: oport_gral_… cuenta como oport, pero prospectos_oport_… no. Apagado: la palabra cuenta en cualquier parte del nombre."
+                      checked={r.firstWordOnly}
+                      onChange={(v) => setRoute(i, { firstWordOnly: v })}
+                    />
                     <div className="grid gap-4 sm:grid-cols-2">
                       <FormField label="Palabras en el nombre de la campaña" hint="Separadas por comas. Mayúsculas y acentos no importan.">
                         {(id, describedBy) => (
@@ -1409,7 +1458,7 @@ export function ColiblyView() {
                   <Button variant="secondary" size="sm" icon={Eye} onClick={() => void loadPreview()} loading={previewLoading}>
                     Vista previa del reparto
                   </Button>
-                  {form.routes.length > 0 && (
+                  {form.routes.length > 0 && form.fallbackMode === "send" && (
                     <Button
                       variant="ghost"
                       size="sm"
@@ -1438,8 +1487,8 @@ export function ColiblyView() {
                           <div key={it.routeIndex} className="p-3 space-y-1">
                             <div className="flex flex-wrap items-baseline justify-between gap-2">
                               <p className="font-medium text-foreground">
-                                {route ? route.name || `Regla ${it.routeIndex + 1}` : "Todo lo demás"}
-                                {group && <span className="text-muted-darker font-normal"> → {group}</span>}
+                                {route ? route.name || `Regla ${it.routeIndex + 1}` : form.fallbackMode === "skip" ? "No se mandan" : "Todo lo demás"}
+                                {group && (route || form.fallbackMode === "send") && <span className="text-muted-darker font-normal"> → {group}</span>}
                               </p>
                               <span className="font-mono text-foreground">{it.count}</span>
                             </div>
@@ -1486,6 +1535,7 @@ export function ColiblyView() {
                 <option value="SENT">Enviados</option>
                 <option value="FAILED">Con error</option>
                 <option value="PENDING">Pendientes</option>
+                <option value="SKIPPED">No se mandaron</option>
               </Select>
               <Button variant="ghost" size="sm" icon={RefreshCw} onClick={() => void loadPushes()} aria-label="Actualizar" />
             </div>

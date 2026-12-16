@@ -24,7 +24,7 @@ async function stats(integrationId: string) {
     where: { integrationId },
     _count: { _all: true },
   });
-  const out: Record<string, number> = { SENT: 0, FAILED: 0, PENDING: 0 };
+  const out: Record<string, number> = { SENT: 0, FAILED: 0, PENDING: 0, SKIPPED: 0 };
   for (const r of rows) out[r.status] = r._count._all;
   return out;
 }
@@ -117,6 +117,7 @@ const routeSchema = z.object({
   id: z.string().max(64).optional(),
   name: z.string().trim().min(1, "Ponle nombre a cada regla").max(60),
   words: z.array(z.string().max(60)).max(MAX_ROUTE_WORDS),
+  firstWordOnly: z.boolean().optional(),
   accountIds: z.array(z.string()).max(200),
   conversationId: z.string().max(64).nullable(),
   conversationName: z.string().max(200).nullable().optional(),
@@ -127,6 +128,7 @@ interface RouteInput {
   id?: string;
   name: string;
   words: string[];
+  firstWordOnly: boolean;
   accountIds: string[];
   conversationId: string;
   conversationName: string | null;
@@ -149,6 +151,7 @@ const patchSchema = z.object({
   messageText: z.string().max(MESSAGE_TEXT_MAX).nullable().optional(),
   executives: executivesSchema.optional(),
   routes: z.array(routeSchema).max(MAX_ROUTES).optional(),
+  fallbackMode: z.enum(["send", "skip"]).optional(),
   templateName: z.string().max(512).nullable().optional(),
   templateLanguage: z.string().max(15).nullable().optional(),
   templateValues: z
@@ -177,7 +180,7 @@ async function handlePATCH(req: Request) {
 
     for (const key of [
       "name", "channelId", "channelName", "channelKind", "recipientMode", "conversationId", "conversationName",
-      "messageText", "templateName", "templateLanguage", "templateValues", "labels", "includeExisting",
+      "messageText", "templateName", "templateLanguage", "templateValues", "labels", "includeExisting", "fallbackMode",
     ] as const) {
       if (body[key] !== undefined) data[key] = body[key];
     }
@@ -215,6 +218,7 @@ async function handlePATCH(req: Request) {
           id: r.id,
           name: r.name,
           words,
+          firstWordOnly: r.firstWordOnly ?? false,
           accountIds: r.accountIds,
           conversationId: r.conversationId,
           conversationName: r.conversationName ?? null,
@@ -332,6 +336,7 @@ async function saveRoutes(
         position,
         name: r.name,
         words: r.words,
+        firstWordOnly: r.firstWordOnly,
         accountIds: r.accountIds,
         conversationId: r.conversationId,
         conversationName: r.conversationName,
