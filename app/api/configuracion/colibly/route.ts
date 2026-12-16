@@ -36,7 +36,7 @@ async function handleGET() {
   try {
     const gate = await requireAdmin();
     if ("response" in gate) return gate.response;
-    const rows = await prisma.coliblyIntegration.findMany({ where: { userId: gate.userId }, orderBy: { createdAt: "asc" } });
+    const rows = await prisma.coliblyIntegration.findMany({ where: { userId: gate.userId, archivedAt: null }, orderBy: { createdAt: "asc" } });
     return NextResponse.json({
       items: await Promise.all(
         rows.map(async (i) => ({ integration: serializeIntegration(i, await loadRoutes(i.id)), stats: await stats(i.id) })),
@@ -56,7 +56,7 @@ async function handlePOST(req: Request) {
     const parsed = z.object({ name: nameSchema }).safeParse(await req.json().catch(() => ({})));
     if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 });
 
-    const rows = await prisma.coliblyIntegration.findMany({ where: { userId: gate.userId }, orderBy: { createdAt: "asc" } });
+    const rows = await prisma.coliblyIntegration.findMany({ where: { userId: gate.userId, archivedAt: null }, orderBy: { createdAt: "asc" } });
     if (rows.length >= MAX_INTEGRATIONS) return NextResponse.json({ error: `Máximo ${MAX_INTEGRATIONS} envíos` }, { status: 400 });
     const base = rows.find((r) => r.apiKey);
     const qr = isQrChannel(base?.channelKind);
@@ -79,18 +79,24 @@ async function handlePOST(req: Request) {
   }
 }
 
-// Solo envíos apagados y sin historial: borrar la fila borra sus
-// ColiblyLeadPush, y sin ellos un lead ya mandado podría repetirse.
+// Solo envíos apagados. Sin historial se borra la fila; con historial se
+// archiva (desaparece de la pantalla), porque borrarla borraría sus
+// ColiblyLeadPush y un lead ya mandado podría repetirse desde otro envío.
 async function handleDELETE(req: Request) {
   try {
     const gate = await requireAdmin();
     if ("response" in gate) return gate.response;
     const id = new URL(req.url).searchParams.get("id") ?? "";
-    const { count } = await prisma.coliblyIntegration.deleteMany({
-      where: { id, userId: gate.userId, enabled: false, pushes: { none: {} } },
+    const target = await prisma.coliblyIntegration.findFirst({
+      where: { id, userId: gate.userId, archivedAt: null },
+      select: { id: true, enabled: true, _count: { select: { pushes: true } } },
     });
-    if (count === 0) {
-      return NextResponse.json({ error: "Solo se puede eliminar un envío apagado y sin leads enviados" }, { status: 400 });
+    if (!target) return NextResponse.json({ error: "Envío no encontrado" }, { status: 404 });
+    if (target.enabled) return NextResponse.json({ error: "Apaga el envío antes de eliminarlo" }, { status: 400 });
+    if (target._count.pushes === 0) {
+      await prisma.coliblyIntegration.delete({ where: { id: target.id } });
+    } else {
+      await prisma.coliblyIntegration.update({ where: { id: target.id }, data: { archivedAt: new Date(), enabled: false } });
     }
     return NextResponse.json({ ok: true });
   } catch (error) {
@@ -118,6 +124,7 @@ const routeSchema = z.object({
   name: z.string().trim().min(1, "Ponle nombre a cada regla").max(60),
   words: z.array(z.string().max(60)).max(MAX_ROUTE_WORDS),
   firstWordOnly: z.boolean().optional(),
+  detectedWords: z.array(z.string().max(60)).max(MAX_ROUTE_WORDS).optional(),
   accountIds: z.array(z.string()).max(200),
   conversationId: z.string().max(64).nullable(),
   conversationName: z.string().max(200).nullable().optional(),
@@ -129,6 +136,7 @@ interface RouteInput {
   name: string;
   words: string[];
   firstWordOnly: boolean;
+  detectedWords: string[];
   accountIds: string[];
   conversationId: string;
   conversationName: string | null;
@@ -172,7 +180,7 @@ async function handlePATCH(req: Request) {
     if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0].message }, { status: 400 });
     const body = parsed.data;
 
-    const all = await prisma.coliblyIntegration.findMany({ where: { userId: gate.userId }, orderBy: { createdAt: "asc" } });
+    const all = await prisma.coliblyIntegration.findMany({ where: { userId: gate.userId, archivedAt: null }, orderBy: { createdAt: "asc" } });
     const current = all.find((i) => i.id === body.id) ?? null;
     if (body.id ? !current : all.length > 0) return NextResponse.json({ error: "Envío no encontrado" }, { status: 404 });
     const others = all.filter((i) => i.id !== current?.id);
@@ -207,8 +215,12 @@ async function handlePATCH(req: Request) {
       routes = [];
       for (const r of body.routes) {
         const words = parseRouteWords(r.words.join(" "));
-        if (words.length === 0 && r.accountIds.length === 0) {
-          return NextResponse.json({ error: `La regla "${r.name}" necesita palabras de campaña o cuentas` }, { status: 400 });
+        const detectedWords = parseRouteWords((r.detectedWords ?? []).join(" "));
+        if (words.length === 0 && detectedWords.length === 0 && r.accountIds.length === 0) {
+          return NextResponse.json(
+            { error: `La regla "${r.name}" necesita al menos una condición: palabras de campaña, lo que detectó el calificador o cuentas` },
+            { status: 400 },
+          );
         }
         if (!r.conversationId) return NextResponse.json({ error: `Elige el grupo de la regla "${r.name}"` }, { status: 400 });
         if (r.accountIds.some((id) => !own.has(id))) return NextResponse.json({ error: "Cuenta inválida" }, { status: 400 });
@@ -219,6 +231,7 @@ async function handlePATCH(req: Request) {
           name: r.name,
           words,
           firstWordOnly: r.firstWordOnly ?? false,
+          detectedWords,
           accountIds: r.accountIds,
           conversationId: r.conversationId,
           conversationName: r.conversationName ?? null,
@@ -337,6 +350,7 @@ async function saveRoutes(
         name: r.name,
         words: r.words,
         firstWordOnly: r.firstWordOnly,
+        detectedWords: r.detectedWords,
         accountIds: r.accountIds,
         conversationId: r.conversationId,
         conversationName: r.conversationName,

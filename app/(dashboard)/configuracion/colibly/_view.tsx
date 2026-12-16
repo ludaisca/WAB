@@ -52,6 +52,7 @@ interface RouteForm {
   name: string;
   words: string[];
   firstWordOnly: boolean;
+  detectedWords: string[];
   accountIds: string[];
   conversationId: string | null;
   conversationName: string | null;
@@ -237,14 +238,26 @@ function ExecutivesEditor({
 }
 
 /** Palabras separadas por comas; guarda el texto tal cual se escribe y avisa la lista ya limpia. */
-function WordsInput({ id, words, onChange, describedBy }: { id: string; words: string[]; onChange: (w: string[]) => void; describedBy?: string }) {
+function WordsInput({
+  id,
+  words,
+  onChange,
+  describedBy,
+  placeholder = "ej. oport, clientes",
+}: {
+  id: string;
+  words: string[];
+  onChange: (w: string[]) => void;
+  describedBy?: string;
+  placeholder?: string;
+}) {
   const [text, setText] = useState(words.join(", "));
   return (
     <Input
       id={id}
       aria-describedby={describedBy}
       value={text}
-      placeholder="ej. oport, clientes"
+      placeholder={placeholder}
       onChange={(e) => {
         setText(e.target.value);
         onChange(parseRouteWords(e.target.value));
@@ -469,6 +482,7 @@ export function ColiblyView() {
           name: "",
           words: [],
           firstWordOnly: true,
+          detectedWords: [],
           accountIds: [],
           conversationId: null,
           conversationName: null,
@@ -691,6 +705,7 @@ export function ColiblyView() {
                     name: r.name,
                     words: r.words,
                     firstWordOnly: r.firstWordOnly,
+                    detectedWords: r.detectedWords,
                     accountIds: r.accountIds,
                     conversationId: r.conversationId,
                     conversationName: r.conversationName,
@@ -818,7 +833,13 @@ export function ColiblyView() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             integrationId: selectedId,
-            routes: form.routes.map((r) => ({ name: r.name, words: r.words, firstWordOnly: r.firstWordOnly, accountIds: r.accountIds })),
+            routes: form.routes.map((r) => ({
+              name: r.name,
+              words: r.words,
+              firstWordOnly: r.firstWordOnly,
+              detectedWords: r.detectedWords,
+              accountIds: r.accountIds,
+            })),
           }),
         }),
       );
@@ -940,9 +961,22 @@ export function ColiblyView() {
               value={selectedId}
               onChange={selectTab}
             />
-            <Button variant="secondary" size="sm" icon={Plus} onClick={() => setNewName("")} disabled={busy || dirty}>
-              Nuevo envío
-            </Button>
+            <div className="flex items-center gap-2">
+              {saved && items.length > 1 && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={Trash2}
+                  onClick={() => (saved.enabled ? toastError("Apaga este envío antes de eliminarlo") : setDeleteOpen(true))}
+                  disabled={busy}
+                >
+                  Eliminar envío
+                </Button>
+              )}
+              <Button variant="secondary" size="sm" icon={Plus} onClick={() => setNewName("")} disabled={busy || dirty}>
+                Nuevo envío
+              </Button>
+            </div>
           </div>
           <p className="text-xs text-muted-darker">
             {dirty
@@ -1001,11 +1035,6 @@ export function ColiblyView() {
           {saved?.enabled && (
             <Button variant="secondary" size="sm" icon={Play} onClick={runNow} loading={running}>
               Ejecutar ahora
-            </Button>
-          )}
-          {saved && !saved.enabled && items.length > 1 && stats.SENT + stats.FAILED + stats.PENDING === 0 && (
-            <Button variant="ghost" size="sm" icon={Trash2} onClick={() => setDeleteOpen(true)} disabled={busy}>
-              Eliminar este envío
             </Button>
           )}
         </CardBody>
@@ -1135,61 +1164,26 @@ export function ColiblyView() {
                     </Banner>
                   )}
                   {form.recipientMode === "conversation" && (
-                    <div className="flex flex-col sm:flex-row sm:items-end gap-3">
-                      <FormField
-                        label={form.routes.length && form.fallbackMode === "send" ? "Grupo para todo lo demás" : "Grupo o chat"}
-                        hint={
-                          form.routes.length && form.fallbackMode === "send"
-                            ? "Recibe los leads que no coinciden con ninguna regla de reparto (incluidos los que no tienen campaña)."
-                            : form.routes.length
-                              ? "Se usa para el mensaje de prueba. Con reglas, cada lead va al grupo de su regla."
-                              : "Las 300 conversaciones más recientes de este número, grupos primero."
-                        }
-                        className="flex-1"
-                      >
-                        {(id) => (
-                          <SearchableSelect
-                            id={id}
-                            options={conversationOptionsWith(form.conversationId, form.conversationName)}
-                            value={form.conversationId ?? ""}
-                            onChange={pickConversation}
-                            placeholder={conversationsLoading ? "Cargando…" : "Elige un grupo o chat"}
-                            searchPlaceholder="Buscar por nombre o teléfono"
-                            disabled={conversationsLoading}
-                          />
-                        )}
-                      </FormField>
-                      <Button
-                        variant="ghost"
-                        icon={RefreshCw}
-                        onClick={() => form.channelId && void loadConversations(form.channelId)}
-                        loading={conversationsLoading}
-                        aria-label="Recargar conversaciones"
+                    <p className="text-sm text-muted-darker">
+                      A qué grupo va cada lead y a quién se arroba se elige abajo, en &quot;¿A qué grupo va cada lead?&quot;.
+                    </p>
+                  )}
+                  {form.recipientMode === "lead" && (
+                    <div className="space-y-3">
+                      <div>
+                        <p className="text-sm font-medium text-foreground">Ejecutivos que reciben los leads</p>
+                        <p className="text-xs text-muted-darker">
+                          Se turnan uno por uno: el primer lead al primero, el siguiente al segundo, y así. Usa {"{ejecutivo}"} en el
+                          texto para arrobar al que le toca. Vacío = nadie se arroba.
+                        </p>
+                      </div>
+                      <ExecutivesEditor
+                        list={form.executives}
+                        nextIndex={nextIndexOf(saved?.executives, saved?.executiveCursor)}
+                        onChange={(list) => set("executives", list)}
                       />
                     </div>
                   )}
-                  {conversationsError && <Banner tone="danger">{conversationsError}</Banner>}
-
-                  <div className="space-y-3">
-                    <div>
-                      <p className="text-sm font-medium text-foreground">
-                        {routing && form.routes.length
-                          ? form.fallbackMode === "skip"
-                            ? "Ejecutivos sin regla (no se usan: cada regla tiene los suyos)"
-                            : "Ejecutivos de \"todo lo demás\""
-                          : "Ejecutivos que reciben los leads"}
-                      </p>
-                      <p className="text-xs text-muted-darker">
-                        Se turnan uno por uno: el primer lead al primero, el siguiente al segundo, y así. Usa {"{ejecutivo}"} en el
-                        texto para arrobar al que le toca. Vacío = nadie se arroba.
-                      </p>
-                    </div>
-                    <ExecutivesEditor
-                      list={form.executives}
-                      nextIndex={nextIndexOf(saved?.executives, saved?.executiveCursor)}
-                      onChange={(list) => set("executives", list)}
-                    />
-                  </div>
 
                   <FormField
                     label="Texto del mensaje"
@@ -1346,32 +1340,14 @@ export function ColiblyView() {
             <Card>
               <CardBody className="space-y-5">
                 <div className="space-y-1">
-                  <CardTitle>Reparto por grupos</CardTitle>
+                  <CardTitle>¿A qué grupo va cada lead?</CardTitle>
                   <p className="text-sm text-muted-darker">
-                    Cada lead va a un solo grupo según el nombre de la campaña o fuente de Facebook que abrió su chat. Gana la
-                    palabra que aparece primero en el nombre: en <span className="font-mono">oport_gral_sonomax7</span> manda{" "}
-                    <span className="font-mono">oport</span>. Una palabra también cuenta si es el inicio de otra (
-                    <span className="font-mono">oport</span> = <span className="font-mono">oportunidad</span>). Si ninguna palabra
-                    coincide, va a la primera regla que tenga la cuenta del lead.
+                    Las reglas se revisan de arriba hacia abajo y cada lead va solo a la <strong>primera</strong> que cumpla. Una
+                    palabra también cuenta si es el inicio de otra: <span className="font-mono">oport</span> ={" "}
+                    <span className="font-mono">oportunidad</span>. Mayúsculas y acentos no importan.
                   </p>
                 </div>
-
-                <FormField label="Leads que no coinciden con ninguna regla" hint="Incluye los leads sin campaña.">
-                  {(id, describedBy) => (
-                    <Select
-                      id={id}
-                      aria-describedby={describedBy}
-                      value={form.fallbackMode}
-                      onChange={(e) => {
-                        set("fallbackMode", e.target.value === "skip" ? "skip" : "send");
-                        setPreview(null);
-                      }}
-                    >
-                      <option value="skip">No mandarlos</option>
-                      <option value="send">Mandarlos a {form.conversationName ?? "el grupo de la tarjeta Mensaje"}</option>
-                    </Select>
-                  )}
-                </FormField>
+                {conversationsError && <Banner tone="danger">{conversationsError}</Banner>}
 
                 {form.routes.map((r, i) => (
                   <div key={r.id} className="space-y-4 rounded-lg border border-border p-4">
@@ -1394,25 +1370,56 @@ export function ColiblyView() {
                         <Button variant="ghost" size="sm" icon={Trash2} aria-label={`Quitar regla ${i + 1}`} onClick={() => removeRoute(i)} />
                       </div>
                     </div>
-                    <Checkbox
-                      label="Solo la primera palabra del nombre"
-                      description="Encendido: oport_gral_… cuenta como oport, pero prospectos_oport_… no. Apagado: la palabra cuenta en cualquier parte del nombre."
-                      checked={r.firstWordOnly}
-                      onChange={(v) => setRoute(i, { firstWordOnly: v })}
-                    />
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <FormField label="Palabras en el nombre de la campaña" hint="Separadas por comas. Mayúsculas y acentos no importan.">
+                    <div className="space-y-3">
+                      <p className="text-eyebrow text-muted-darker">Entra a esta regla si…</p>
+                      <div className="grid gap-3 sm:grid-cols-[12rem_1fr]">
+                        <FormField label="La campaña">
+                          {(id) => (
+                            <Select
+                              id={id}
+                              value={r.firstWordOnly ? "start" : "any"}
+                              onChange={(e) => setRoute(i, { firstWordOnly: e.target.value === "start" })}
+                            >
+                              <option value="start">empieza con</option>
+                              <option value="any">contiene</option>
+                            </Select>
+                          )}
+                        </FormField>
+                        <FormField
+                          label="Palabras"
+                          hint={
+                            r.firstWordOnly
+                              ? "Solo la primera palabra del nombre: oport_gral_… es oport."
+                              : "En cualquier parte del nombre: LM_FB_CP_VET_AGT contiene vet."
+                          }
+                        >
+                          {(id, describedBy) => (
+                            <WordsInput key={`${selectedId}-${r.id}-w`} id={id} describedBy={describedBy} words={r.words} onChange={(words) => setRoute(i, { words })} />
+                          )}
+                        </FormField>
+                      </div>
+                      <FormField
+                        label="o el calificador detectó en su negocio"
+                        hint="Se busca en el giro que el calificador anota del lead, p. ej. “Clínica veterinaria en Irapuato”."
+                      >
                         {(id, describedBy) => (
-                          <WordsInput key={`${selectedId}-${r.id}`} id={id} describedBy={describedBy} words={r.words} onChange={(words) => setRoute(i, { words })} />
+                          <WordsInput
+                            key={`${selectedId}-${r.id}-d`}
+                            id={id}
+                            describedBy={describedBy}
+                            words={r.detectedWords}
+                            placeholder="ej. veterin, mvz"
+                            onChange={(detectedWords) => setRoute(i, { detectedWords })}
+                          />
                         )}
                       </FormField>
-                      <FormField label="O por cuenta de WhatsApp" hint="Solo si ninguna palabra coincide con otra regla.">
+                      <FormField label="o es de la cuenta de WhatsApp">
                         {(id) => (
                           <MultiSelect id={id} options={accounts} value={r.accountIds} onChange={(v) => setRoute(i, { accountIds: v })} placeholder="Ninguna" />
                         )}
                       </FormField>
                     </div>
-                    <FormField label="Grupo de Colibly">
+                    <FormField label="Lo manda al grupo">
                       {(id) => (
                         <SearchableSelect
                           id={id}
@@ -1426,7 +1433,7 @@ export function ColiblyView() {
                       )}
                     </FormField>
                     <div className="space-y-2">
-                      <p className="text-sm font-medium text-foreground">Ejecutivos de este grupo</p>
+                      <p className="text-sm font-medium text-foreground">Y arroba a (se turnan)</p>
                       <ExecutivesEditor
                         list={r.executives}
                         nextIndex={nextIndexOf(saved?.routes.find((x) => x.id === r.id)?.executives, saved?.routes.find((x) => x.id === r.id)?.executiveCursor)}
@@ -1455,22 +1462,81 @@ export function ColiblyView() {
                       Agregar regla
                     </Button>
                   )}
-                  <Button variant="secondary" size="sm" icon={Eye} onClick={() => void loadPreview()} loading={previewLoading}>
-                    Vista previa del reparto
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon={RefreshCw}
+                    onClick={() => form.channelId && void loadConversations(form.channelId)}
+                    loading={conversationsLoading}
+                  >
+                    Recargar grupos
                   </Button>
-                  {form.routes.length > 0 && form.fallbackMode === "send" && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      icon={Send}
-                      onClick={() => void testRoute("fallback")}
-                      loading={testingRoute === "fallback"}
-                      disabled={busy}
-                    >
-                      Probar &quot;todo lo demás&quot;
-                    </Button>
+                </div>
+
+                <div className="space-y-4 rounded-lg border border-dashed border-border p-4">
+                  <p className="font-medium text-foreground">
+                    {form.routes.length ? "Si no cumple ninguna regla" : "Todos los leads"}
+                  </p>
+                  {form.routes.length > 0 && (
+                    <FormField label="¿Qué pasa con ellos?" hint="Incluye los leads sin campaña.">
+                      {(id, describedBy) => (
+                        <Select
+                          id={id}
+                          aria-describedby={describedBy}
+                          value={form.fallbackMode}
+                          onChange={(e) => {
+                            set("fallbackMode", e.target.value === "skip" ? "skip" : "send");
+                            setPreview(null);
+                          }}
+                        >
+                          <option value="skip">No se mandan</option>
+                          <option value="send">Se mandan a un grupo</option>
+                        </Select>
+                      )}
+                    </FormField>
+                  )}
+                  {(form.routes.length === 0 || form.fallbackMode === "send") && (
+                    <>
+                      <FormField label="Al grupo" hint="Las 300 conversaciones más recientes de este número, grupos primero.">
+                        {(id) => (
+                          <SearchableSelect
+                            id={id}
+                            options={conversationOptionsWith(form.conversationId, form.conversationName)}
+                            value={form.conversationId ?? ""}
+                            onChange={pickConversation}
+                            placeholder={conversationsLoading ? "Cargando…" : "Elige un grupo o chat"}
+                            searchPlaceholder="Buscar por nombre o teléfono"
+                            disabled={conversationsLoading}
+                          />
+                        )}
+                      </FormField>
+                      <div className="space-y-2">
+                        <p className="text-sm font-medium text-foreground">Y arroba a (se turnan)</p>
+                        <ExecutivesEditor
+                          list={form.executives}
+                          nextIndex={nextIndexOf(saved?.executives, saved?.executiveCursor)}
+                          onChange={(list) => set("executives", list)}
+                        />
+                      </div>
+                      {form.routes.length > 0 && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          icon={Send}
+                          onClick={() => void testRoute("fallback")}
+                          loading={testingRoute === "fallback"}
+                          disabled={busy}
+                        >
+                          Probar este grupo
+                        </Button>
+                      )}
+                    </>
                   )}
                 </div>
+
+                <Button variant="secondary" size="sm" icon={Eye} onClick={() => void loadPreview()} loading={previewLoading}>
+                  Vista previa: ¿a dónde habrían ido los leads del último mes?
+                </Button>
 
                 {preview && (
                   <div className="space-y-2">
@@ -1487,7 +1553,7 @@ export function ColiblyView() {
                           <div key={it.routeIndex} className="p-3 space-y-1">
                             <div className="flex flex-wrap items-baseline justify-between gap-2">
                               <p className="font-medium text-foreground">
-                                {route ? route.name || `Regla ${it.routeIndex + 1}` : form.fallbackMode === "skip" ? "No se mandan" : "Todo lo demás"}
+                                {route ? route.name || `Regla ${it.routeIndex + 1}` : form.fallbackMode === "skip" && form.routes.length ? "No cumplen ninguna regla: no se mandan" : "No cumplen ninguna regla"}
                                 {group && (route || form.fallbackMode === "send") && <span className="text-muted-darker font-normal"> → {group}</span>}
                               </p>
                               <span className="font-mono text-foreground">{it.count}</span>
@@ -1594,7 +1660,11 @@ export function ColiblyView() {
         onClose={() => setDeleteOpen(false)}
         onConfirm={() => void remove()}
         title={`Eliminar "${saved?.name ?? ""}"`}
-        description="Se borra su configuración. No ha enviado ningún lead."
+        description={
+          stats.SENT + stats.FAILED + stats.PENDING + (stats.SKIPPED ?? 0) === 0
+            ? "Se borra su configuración. No ha enviado ningún lead."
+            : "Desaparece de esta pantalla. Su historial se guarda por dentro para que los leads que ya mandó no se vuelvan a mandar desde otro envío."
+        }
         confirmLabel="Eliminar"
         loading={deleting}
       />

@@ -15,7 +15,7 @@ import {
   usesRoutes,
 } from "@/lib/colibly/push";
 import { fetchChatAttributions } from "@/lib/whatsapp/chat-attribution";
-import { isQrChannel, toColiblyPhone } from "@/lib/colibly/shared";
+import { detectedTextOf, isQrChannel, toColiblyPhone } from "@/lib/colibly/shared";
 import { coliblyErrorResponse, requireAdmin } from "@/lib/colibly/admin";
 
 // Manda el mensaje configurado con los datos del lead calificado más reciente:
@@ -76,7 +76,7 @@ async function handlePOST(req: Request) {
     const attributions = await fetchChatAttributions(samples.map((s) => s.chatId));
     const withDest = samples.map((s) => {
       const campaignName = attributions.get(s.chatId)?.name ?? "";
-      return { s, campaignName, dest: destinationFor(integration, routes, { campaignName, accountId: s.chat.accountId }) };
+      return { s, campaignName, dest: destinationFor(integration, routes, { campaignName, accountId: s.chat.accountId, detected: detectedTextOf(s.details) }) };
     });
     // Un lead reciente que caiga en el destino que se prueba; si no hay, el más reciente.
     const wanted = body.routeId ? (targetRoute?.id ?? null) : undefined;

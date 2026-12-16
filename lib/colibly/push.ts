@@ -22,6 +22,7 @@ import {
   TEXT_VARIABLES,
   isQrChannel,
   matchRoute,
+  detectedTextOf,
   mentionNumber,
   parseExecutives,
   type Executive,
@@ -216,7 +217,7 @@ export interface Destination {
 export function destinationFor(
   integration: ColiblyIntegration,
   routes: ColiblyRoute[],
-  lead: { campaignName: string; accountId: string },
+  lead: { campaignName: string; accountId: string; detected?: string | null },
 ): Destination {
   const route = usesRoutes(integration) ? matchRoute(routes, lead) : null;
   if (route) return { route, conversationId: route.conversationId, conversationName: route.conversationName };
@@ -264,7 +265,10 @@ export function configProblem(integration: ColiblyIntegration): string | null {
   if (isQrChannel(integration.channelKind)) {
     if (!integration.messageText?.trim()) return "Falta el texto del mensaje";
     if (integration.recipientMode === "fixed") return "Un número por QR no puede escribirle primero a un teléfono: elige un grupo o chat existente";
-    if (integration.recipientMode === "conversation" && !integration.conversationId) return "Falta elegir el grupo o chat de destino";
+    // Con "no se mandan" los que no cumplen ninguna regla, el grupo del envío no se usa.
+    if (integration.recipientMode === "conversation" && !integration.conversationId && integration.fallbackMode !== "skip") {
+      return "Falta elegir el grupo para los leads que no cumplen ninguna regla";
+    }
   } else {
     if (!integration.templateName) return "Falta elegir la plantilla";
     if (integration.recipientMode === "fixed" && !integration.fixedPhone) return "Falta el número fijo de destino";
@@ -481,7 +485,11 @@ export async function runColiblyIntegration(integration: ColiblyIntegration): Pr
       if (seen.has(ls.chatId)) continue; // un chat puede tener varios calificadores
       seen.add(ls.chatId);
       const lead = { ...buildLeadData(ls), campaignName: attributions.get(ls.chatId)?.name ?? "" };
-      const dest = destinationFor(integration, routes, { campaignName: lead.campaignName, accountId: ls.chat.accountId });
+      const dest = destinationFor(integration, routes, {
+        campaignName: lead.campaignName,
+        accountId: ls.chat.accountId,
+        detected: detectedTextOf(ls.details),
+      });
 
       // No coincide con ninguna regla: se registra como omitido (sin llamar a
       // Colibly ni gastar turno) para que no vuelva a evaluarse cada corrida.

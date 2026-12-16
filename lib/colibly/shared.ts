@@ -146,6 +146,15 @@ export interface RouteRule {
   firstWordOnly?: boolean;
   /** Cuentas de WhatsApp cuyos leads van a esta regla. */
   accountIds: string[];
+  /** Palabras en lo que detectó el calificador sobre el negocio del lead. */
+  detectedWords?: string[];
+}
+
+/** Lo que detectó el calificador sobre el negocio del lead ("Clínica veterinaria en Irapuato"). */
+export function detectedTextOf(details: unknown): string {
+  if (!details || typeof details !== "object") return "";
+  const v = (details as Record<string, unknown>).contexto_negocio;
+  return typeof v === "string" ? v : "";
 }
 
 /** Minúsculas y sin acentos: "Campaña" y "campana" son la misma palabra. */
@@ -158,31 +167,36 @@ export function campaignTokens(name: string | null | undefined): string[] {
   return normalizeWord(name ?? "").split(/[^a-z0-9]+/).filter(Boolean);
 }
 
+/** Alguna palabra del texto empieza con alguna de las palabras buscadas ("oport" → "oportunidad"). */
+function hasWord(tokens: string[], words: string[]): boolean {
+  const wanted = words.flatMap(campaignTokens);
+  return wanted.length > 0 && tokens.some((t) => wanted.some((w) => t.startsWith(w)));
+}
+
 /**
- * Regla que le toca a un lead. Primero por nombre de campaña: una palabra de
- * la regla coincide si alguna palabra del nombre empieza con ella ("oport"
- * coincide con "oportunidad"), y gana la regla cuya palabra aparece primero
- * en el nombre — en "oport_gral_…" manda "oport". Empate en la misma palabra:
- * la regla de más arriba. Si ninguna palabra coincide, la primera regla que
- * tenga la cuenta del lead. null = ninguna (va a "todo lo demás").
+ * Regla que le toca a un lead: la primera de arriba hacia abajo que cumpla
+ * cualquiera de sus condiciones (decisión del usuario, 2026-12-16: así una
+ * regla como Veterinarios, puesta arriba, gana sobre las demás):
+ * - una palabra en el nombre de la campaña (`firstWordOnly`: solo la primera,
+ *   "oport_gral_…" es "oport");
+ * - una palabra en lo que detectó el calificador (`detectedWords`);
+ * - la cuenta de WhatsApp del lead.
+ * null = ninguna (va a "todo lo demás" o no se manda).
  */
 export function matchRoute<R extends RouteRule>(
   routes: R[],
-  lead: { campaignName: string | null | undefined; accountId: string },
+  lead: { campaignName: string | null | undefined; accountId: string; detected?: string | null },
 ): R | null {
   const tokens = campaignTokens(lead.campaignName);
-  let best: R | null = null;
-  let bestPos = Infinity;
-  for (const route of routes) {
-    const words = route.words.flatMap(campaignTokens);
-    if (words.length === 0) continue;
-    const pos = (route.firstWordOnly ? tokens.slice(0, 1) : tokens).findIndex((t) => words.some((w) => t.startsWith(w)));
-    if (pos !== -1 && pos < bestPos) {
-      best = route;
-      bestPos = pos;
-    }
-  }
-  return best ?? routes.find((r) => r.accountIds.includes(lead.accountId)) ?? null;
+  const detected = campaignTokens(lead.detected);
+  return (
+    routes.find(
+      (r) =>
+        hasWord(r.firstWordOnly ? tokens.slice(0, 1) : tokens, r.words) ||
+        hasWord(detected, r.detectedWords ?? []) ||
+        r.accountIds.includes(lead.accountId),
+    ) ?? null
+  );
 }
 
 /** "oport, clientes  VET" → ["oport", "clientes", "vet"]. Solo letras y números, como las palabras del nombre. */

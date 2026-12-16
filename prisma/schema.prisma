@@ -1387,6 +1387,9 @@ model ColiblyIntegration {
   // Solo se envían calificaciones posteriores a este momento (se fija al
   // encender), salvo includeExisting.
   activatedAt      DateTime?
+  // Eliminado desde la UI con historial: se oculta, pero sus ColiblyLeadPush se
+  // conservan para que esos leads no se vuelvan a mandar desde otro envío.
+  archivedAt       DateTime?
   includeExisting  Boolean   @default(false)
   lastRunAt        DateTime?
   lastError        String?
@@ -1417,6 +1420,9 @@ model ColiblyRoute {
   words            String[]           @default([])
   // true = las palabras solo cuentan si son la primera palabra del nombre.
   firstWordOnly    Boolean            @default(false)
+  // Palabras a buscar en lo que detectó el calificador sobre el negocio del
+  // lead (WALeadScore.details.contexto_negocio), p. ej. "veterin", "mvz".
+  detectedWords    String[]           @default([])
   accountIds       String[]           @default([])
   conversationId   String
   conversationName String?

@@ -23,6 +23,7 @@ export function serializeRoute(r: ColiblyRoute) {
     name: r.name,
     words: r.words,
     firstWordOnly: r.firstWordOnly,
+    detectedWords: r.detectedWords,
     accountIds: r.accountIds,
     conversationId: r.conversationId,
     conversationName: r.conversationName,

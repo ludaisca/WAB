@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { scopeAccountIds } from "@/lib/colibly/push";
-import { MAX_ROUTES, matchRoute, parseRouteWords } from "@/lib/colibly/shared";
+import { MAX_ROUTES, detectedTextOf, matchRoute, parseRouteWords } from "@/lib/colibly/shared";
 import { fetchChatAttributions } from "@/lib/whatsapp/chat-attribution";
 import { coliblyErrorResponse, requireAdmin } from "@/lib/colibly/admin";
 
@@ -19,6 +19,7 @@ const bodySchema = z.object({
         name: z.string().max(60),
         words: z.array(z.string().max(60)).max(60),
         firstWordOnly: z.boolean().optional(),
+        detectedWords: z.array(z.string().max(60)).max(60).optional(),
         accountIds: z.array(z.string()).max(200),
       }),
     )
@@ -43,6 +44,7 @@ async function handlePOST(req: Request) {
       name: r.name,
       words: parseRouteWords(r.words.join(" ")),
       firstWordOnly: r.firstWordOnly ?? false,
+      detectedWords: parseRouteWords((r.detectedWords ?? []).join(" ")),
       accountIds: r.accountIds,
     }));
     const accountIds = await scopeAccountIds(integration);
@@ -55,17 +57,20 @@ async function handlePOST(req: Request) {
       },
       orderBy: { updatedAt: "desc" },
       take: MAX_CHATS,
-      select: { chatId: true, chat: { select: { accountId: true } } },
+      select: { chatId: true, details: true, chat: { select: { accountId: true } } },
     });
-    const chats = new Map<string, string>();
-    for (const s of scores) chats.set(s.chatId, s.chat.accountId);
+    // Un chat puede tener varias calificaciones: cuenta la más reciente (vienen en orden).
+    const chats = new Map<string, { accountId: string; detected: string }>();
+    for (const s of scores) {
+      if (!chats.has(s.chatId)) chats.set(s.chatId, { accountId: s.chat.accountId, detected: detectedTextOf(s.details) });
+    }
     const attributions = await fetchChatAttributions([...chats.keys()]);
 
     // índice de regla (o -1 = "todo lo demás") → conteo y campañas
     const buckets = new Map<number, { count: number; campaigns: Map<string, number> }>();
-    for (const [chatId, accountId] of chats) {
+    for (const [chatId, { accountId, detected }] of chats) {
       const campaignName = attributions.get(chatId)?.name ?? "";
-      const route = matchRoute(routes, { campaignName, accountId });
+      const route = matchRoute(routes, { campaignName, accountId, detected });
       const key = route ? Number(route.id) : -1;
       const b = buckets.get(key) ?? { count: 0, campaigns: new Map<string, number>() };
       b.count++;
