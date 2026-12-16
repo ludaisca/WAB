@@ -87,6 +87,9 @@ export interface LeadScoreRow {
     lastInboundAt: string | null;
     // Nombres de las etiquetas del chat (ChatTag), no las del contacto.
     tags: string[];
+    // Ejecutivo del turno de Colibly ("" si el lead no se mandó a Colibly),
+    // ver lib/colibly/assignments.ts.
+    coliblyExecutive: string;
   };
 }
 
@@ -218,6 +221,7 @@ export const EXPORT_COLUMNS: ExportColumnDef<LeadScoreRow>[] = [
     sheetFormat: { type: "TIME", pattern: "hh:mm" },
   },
   { key: "publicLink", label: "Link público del chat", get: (r) => r.chat.publicLink },
+  { key: "coliblyExecutive", label: "Asignado a (Colibly)", get: (r) => r.chat.coliblyExecutive ?? "" },
 ];
 
 // Fila unificada de "Resultados de campaña" — cubre tanto envíos de campañas
@@ -304,6 +308,7 @@ export interface ChatExportRow {
   contact: { realName: string | null } | null;
   tags: string[];
   campaign: { id: string; name: string; origin: "manual" | "automatizacion" } | null;
+  coliblyExecutive: string;
 }
 
 export const CHATS_EXPORT_COLUMNS: ExportColumnDef<ChatExportRow>[] = [
@@ -314,6 +319,7 @@ export const CHATS_EXPORT_COLUMNS: ExportColumnDef<ChatExportRow>[] = [
   { key: "accountOrigen", label: "Origen de cuenta", get: (r) => r.account.origen ?? "" },
   { key: "status", label: "Estado", get: (r) => CHAT_STATUS_LABEL[r.status] ?? r.status },
   { key: "assignedTo", label: "Asignado a", get: (r) => r.assignedTo?.name ?? "" },
+  { key: "coliblyExecutive", label: "Asignado a (Colibly)", get: (r) => r.coliblyExecutive },
   { key: "tags", label: "Etiquetas", get: (r) => r.tags.join(" | ") },
   { key: "campaign", label: "Campaña", get: (r) => r.campaign?.name ?? "" },
   { key: "campaignType", label: "Tipo", get: (r) => (r.campaign ? campaignFirstWord(r.campaign.name) : "") },

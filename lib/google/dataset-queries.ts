@@ -8,6 +8,7 @@
 import type { ChatStatus, LeadStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { fetchChatAttributions, fetchLastInboundMessages } from "@/lib/whatsapp/chat-attribution";
+import { fetchColiblyAssignments } from "@/lib/colibly/assignments";
 import { chatAccessWhere, getChatVisibilityFilter } from "@/lib/whatsapp/chat-visibility";
 import { ensurePublicChatTokensForChats, publicChatUrl } from "@/lib/whatsapp/chat-public-link";
 import {
@@ -162,6 +163,7 @@ export async function buildLeadScoreRows(
   const attributions = await fetchChatAttributions(scores.map((s) => s.chat.id));
   // Un lookup por chat, no por score — mismo motivo que attributions/tokens.
   const lastInbound = await fetchLastInboundMessages(scores.map((s) => s.chat.id));
+  const coliblyExecutives = await fetchColiblyAssignments(scores.map((s) => s.chat.id));
 
   return scores.map((s) => {
     const { publicShareToken, contact, chatTags, ...chatRest } = s.chat;
@@ -182,6 +184,7 @@ export async function buildLeadScoreRows(
         publicLink: token ? publicChatUrl(token) : "",
         lastInboundAt: lastInbound.get(s.chat.id)?.toISOString() ?? null,
         tags: chatTags.map((ct) => ct.tag.name),
+        coliblyExecutive: coliblyExecutives.get(s.chat.id) ?? "",
       },
     };
   });
@@ -321,6 +324,7 @@ export async function buildChatRows(
   // puede partir en lotes una relación cargada con filtros de negación). Ver
   // el comentario de fetchChatAttributions.
   const attributions = await fetchChatAttributions(chats.map((c) => c.id));
+  const coliblyExecutives = await fetchColiblyAssignments(chats.map((c) => c.id));
 
   return chats.map((c) => ({
     id: c.id,
@@ -334,6 +338,7 @@ export async function buildChatRows(
     contact: c.contact,
     tags: c.chatTags.map((ct) => ct.tag.name),
     campaign: attributions.get(c.id) ?? null,
+    coliblyExecutive: coliblyExecutives.get(c.id) ?? "",
   }));
 }
 

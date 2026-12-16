@@ -10,6 +10,7 @@ import {
 } from "@/lib/whatsapp/chat-attribution";
 import { reportRangeToUtc } from "@/lib/reports/date-range";
 import { ensurePublicChatTokensForChats, publicChatUrl } from "@/lib/whatsapp/chat-public-link";
+import { fetchColiblyAssignments } from "@/lib/colibly/assignments";
 
 // Tope de seguridad, no de paginación: el rango de fechas (default 30 días en
 // la UI) es lo que acota el resultado. Antes el tope era 500 ordenados por
@@ -103,6 +104,7 @@ async function handleGET(req: Request) {
     );
     const chatIds = scores.map((s) => s.chat.id);
     const lastInbound = await fetchLastInboundMessages(chatIds);
+    const coliblyExecutives = await fetchColiblyAssignments(chatIds);
     // Atribución en lotes planos (no anidada en el findMany): con miles de
     // filas Prisma no puede partir la relación con filtros de negación.
     const attributions = await fetchChatAttributions(chatIds);
@@ -118,6 +120,7 @@ async function handleGET(req: Request) {
           publicLink: publicChatUrl(tokens.get(chat.id)!),
           lastInboundAt: lastInbound.get(chat.id)?.toISOString() ?? null,
           tags: chatTags.map((ct) => ct.tag.name),
+          coliblyExecutive: coliblyExecutives.get(chat.id) ?? "",
         },
         campaign: attributions.get(chat.id) ?? null,
       };
