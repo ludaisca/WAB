@@ -37,6 +37,7 @@ import {
   VALUE_SOURCES,
   MAX_EXECUTIVES,
   MAX_ROUTES,
+  activeExecutives,
   isQrChannel,
   parseRouteWords,
   type Executive,
@@ -183,7 +184,10 @@ const DEFAULTS: Integration = {
 
 let newRouteSeq = 0;
 
-/** Lista de ejecutivos editable (nombre + WhatsApp) con la marca de quién sigue. */
+/**
+ * Lista de ejecutivos editable (nombre + WhatsApp) con la marca de quién sigue.
+ * El interruptor pausa a alguien sin borrarlo: se salta en el turno hasta reactivarlo.
+ */
 function ExecutivesEditor({
   list,
   nextIndex,
@@ -193,11 +197,15 @@ function ExecutivesEditor({
   nextIndex: number;
   onChange: (list: Executive[]) => void;
 }) {
+  const allPaused = list.length > 0 && activeExecutives(list).length === 0;
   return (
     <div className="space-y-3">
+      {allPaused && (
+        <Banner tone="warning">Todos están en pausa: los leads se mandan sin arrobar a nadie.</Banner>
+      )}
       {list.map((ex, i) => (
         <div key={i} className="flex flex-col sm:flex-row sm:items-end gap-2">
-          <FormField label={`Ejecutivo ${i + 1}`} className="flex-1">
+          <FormField label={`Ejecutivo ${i + 1}`} className={ex.paused ? "flex-1 opacity-60" : "flex-1"}>
             {(id) => (
               <Input
                 id={id}
@@ -207,7 +215,7 @@ function ExecutivesEditor({
               />
             )}
           </FormField>
-          <FormField label="WhatsApp" hint={i === 0 ? "10 dígitos o con lada" : undefined} className="flex-1">
+          <FormField label="WhatsApp" hint={i === 0 ? "10 dígitos o con lada" : undefined} className={ex.paused ? "flex-1 opacity-60" : "flex-1"}>
             {(id) => (
               <Input
                 id={id}
@@ -219,6 +227,14 @@ function ExecutivesEditor({
             )}
           </FormField>
           <div className="flex items-center gap-2 sm:pb-1">
+            <Switch
+              checked={!ex.paused}
+              onCheckedChange={(on) =>
+                onChange(list.map((x, j) => (j === i ? { name: x.name, phone: x.phone, ...(on ? {} : { paused: true }) } : x)))
+              }
+              label={`${ex.paused ? "Activar" : "Pausar"} a ${ex.name || `ejecutivo ${i + 1}`}`}
+            />
+            <span className="text-xs text-muted-darker w-14">{ex.paused ? "En pausa" : "Activo"}</span>
             {nextIndex === i && <Badge tone="accent" size="sm">Sigue</Badge>}
             <Button
               variant="ghost"
@@ -268,9 +284,10 @@ function WordsInput({
   );
 }
 
-/** Ejecutivo que sigue según la lista y el turno guardados (-1 = ninguno). */
+/** Ejecutivo que sigue según la lista y el turno guardados, saltando a los que están en pausa (-1 = ninguno). */
 function nextIndexOf(list: Executive[] | undefined, cursor: number | undefined): number {
-  return list?.length ? (cursor ?? 0) % list.length : -1;
+  const active = (list ?? []).map((e, i) => ({ e, i })).filter(({ e }) => !e.paused);
+  return active.length ? active[(cursor ?? 0) % active.length].i : -1;
 }
 
 const STATUS_BADGE: Record<PushRow["status"], { tone: "success" | "danger" | "warning" | "neutral"; text: string }> = {

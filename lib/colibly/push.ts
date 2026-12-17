@@ -25,6 +25,7 @@ import {
   detectedTextOf,
   mentionNumber,
   parseExecutives,
+  activeExecutives,
   type Executive,
   sanitizeTemplateParam,
   toColiblyPhone,
@@ -172,7 +173,7 @@ export async function renderMessageText(template: string, lead: LeadData): Promi
  * `peek` solo dice quién sigue, sin avanzar (para la prueba).
  */
 export async function nextExecutive(integration: ColiblyIntegration, peek = false): Promise<Executive | null> {
-  const list = parseExecutives(integration.executives);
+  const list = activeExecutives(parseExecutives(integration.executives));
   if (list.length === 0) return null;
   if (peek) return list[integration.executiveCursor % list.length];
   const updated = await prisma.coliblyIntegration.update({
@@ -185,7 +186,7 @@ export async function nextExecutive(integration: ColiblyIntegration, peek = fals
 
 /** Igual que nextExecutive, con el turno propio de una regla de reparto. */
 async function nextRouteExecutive(route: ColiblyRoute, peek = false): Promise<Executive | null> {
-  const list = parseExecutives(route.executives);
+  const list = activeExecutives(parseExecutives(route.executives));
   if (list.length === 0) return null;
   if (peek) return list[route.executiveCursor % list.length];
   const updated = await prisma.coliblyRoute.update({

@@ -9,6 +9,8 @@ import { configProblem, loadRoutes } from "@/lib/colibly/push";
 import {
   COLIBLY_LABELS,
   MAX_EXECUTIVES,
+  executivesIdentity,
+  parseExecutives,
   MAX_ROUTES,
   MAX_ROUTE_WORDS,
   MESSAGE_TEXT_MAX,
@@ -107,13 +109,18 @@ async function handleDELETE(req: Request) {
 const labelValues = COLIBLY_LABELS.map((l) => l.value) as [string, ...string[]];
 const sourceValues = VALUE_SOURCES.map((s) => s.value) as [string, ...string[]];
 
+/** Alias (no interface) para que Prisma lo acepte como JSON. */
+type CleanExecutive = { name: string; phone: string; paused?: boolean };
+
 const executivesSchema = z
-  .array(z.object({ name: z.string().trim().max(60), phone: z.string().trim().max(30) }))
+  .array(z.object({ name: z.string().trim().max(60), phone: z.string().trim().max(30), paused: z.boolean().optional() }))
   .max(MAX_EXECUTIVES);
 
 /** Limpia la lista de ejecutivos; devuelve el error si un número no alcanza 10 dígitos. */
-function cleanExecutives(raw: z.infer<typeof executivesSchema>): { list: { name: string; phone: string }[] } | { error: string } {
-  const list = raw.map((e) => ({ name: e.name, phone: e.phone.replace(/\D/g, "") })).filter((e) => e.name || e.phone);
+function cleanExecutives(raw: z.infer<typeof executivesSchema>): { list: CleanExecutive[] } | { error: string } {
+  const list = raw
+    .map((e) => ({ name: e.name, phone: e.phone.replace(/\D/g, ""), ...(e.paused ? { paused: true } : {}) }))
+    .filter((e) => e.name || e.phone);
   const bad = list.find((e) => e.phone.length < 10);
   if (bad) return { error: `El número de ${bad.name || "un ejecutivo"} debe tener al menos 10 dígitos` };
   return { list };
@@ -140,7 +147,7 @@ interface RouteInput {
   accountIds: string[];
   conversationId: string;
   conversationName: string | null;
-  executives: { name: string; phone: string }[];
+  executives: CleanExecutive[];
 }
 
 const patchSchema = z.object({
@@ -217,8 +224,9 @@ async function handlePATCH(req: Request) {
       if ("error" in cleaned) return NextResponse.json({ error: cleaned.error }, { status: 400 });
       const list = cleaned.list;
       data.executives = list;
-      // Si cambia la lista, el turno vuelve a empezar por el primero.
-      if (JSON.stringify(list) !== JSON.stringify(current?.executives ?? [])) data.executiveCursor = 0;
+      // Si cambia quién está en la lista, el turno vuelve a empezar por el primero
+      // (pausar o reactivar a alguien no lo reinicia).
+      if (executivesIdentity(list) !== executivesIdentity(parseExecutives(current?.executives))) data.executiveCursor = 0;
     }
 
     const own = new Set(await getUserAccountIds(gate.userId));
@@ -372,7 +380,7 @@ async function saveRoutes(
       };
       const prev = r.id ? byId.get(r.id) : undefined;
       if (prev) {
-        const reset = JSON.stringify(r.executives) !== JSON.stringify(prev.executives ?? []);
+        const reset = executivesIdentity(r.executives) !== executivesIdentity(parseExecutives(prev.executives));
         return prisma.coliblyRoute.update({ where: { id: prev.id }, data: { ...fields, ...(reset ? { executiveCursor: 0 } : {}) } });
       }
       return prisma.coliblyRoute.create({ data: { integrationId, ...fields } });

@@ -71,6 +71,8 @@ export const TEXT_VARIABLES: { value: string; label: string }[] = [
 export interface Executive {
   name: string;
   phone: string;
+  /** En pausa: se queda en la lista pero no entra al turno. Solo se guarda cuando es true. */
+  paused?: boolean;
 }
 
 export const MAX_EXECUTIVES = 20;
@@ -80,7 +82,20 @@ export function parseExecutives(raw: unknown): Executive[] {
   if (!Array.isArray(raw)) return [];
   return raw
     .filter((e): e is Executive => !!e && typeof e === "object" && typeof e.phone === "string" && e.phone.length >= 10)
-    .map((e) => ({ name: typeof e.name === "string" ? e.name : "", phone: e.phone }));
+    .map((e) => ({ name: typeof e.name === "string" ? e.name : "", phone: e.phone, ...(e.paused === true ? { paused: true } : {}) }));
+}
+
+/** Los que entran al turno (sin los que están en pausa). */
+export function activeExecutives(list: Executive[]): Executive[] {
+  return list.filter((e) => !e.paused);
+}
+
+/**
+ * Quiénes forman la lista, sin el estado de pausa: pausar o reactivar a
+ * alguien no reinicia el turno, agregar/quitar/cambiar a alguien sí.
+ */
+export function executivesIdentity(list: { name: string; phone: string }[]): string {
+  return JSON.stringify(list.map((e) => [e.name, e.phone]));
 }
 
 /**
