@@ -17,6 +17,7 @@ import { SectionHeader } from "@/app/components/ui/section-header";
 import { ConfirmDialog } from "@/app/components/ui/confirm-dialog";
 import { useToast } from "@/app/components/ui/toast";
 import { RespuestasRapidasSection } from "./_respuestas-rapidas";
+import { ARCHIVED } from "@/lib/archived-features";
 import { formatDate, formatDateTime } from "@/lib/timezone";
 
 interface GoogleSheetsStatus {
@@ -388,7 +389,7 @@ export default function SettingsPage() {
             </Card>
           )}
 
-          <RespuestasRapidasSection />
+          {!ARCHIVED.respuestasRapidas && <RespuestasRapidasSection />}
 
           <Card>
             <CardBody>

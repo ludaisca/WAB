@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { getEligibleAssignees } from "@/lib/chat-assignees";
+import { ARCHIVED } from "@/lib/archived-features";
 
 /**
  * Auto-asigna un chat sin asignar al agente elegible con menor carga actual
@@ -8,6 +9,8 @@ import { getEligibleAssignees } from "@/lib/chat-assignees";
  * usuario asignado, o null si no aplica o no hay candidatos disponibles.
  */
 export async function autoAssignChat(accountId: string, chatId: string): Promise<string | null> {
+  // Asignación de chats archivada (lib/archived-features.ts): ni siquiera se consulta la cuenta.
+  if (ARCHIVED.asignacionChats) return null;
   const account = await prisma.wAAccount.findUnique({
     where: { id: accountId },
     select: { autoAssignEnabled: true },

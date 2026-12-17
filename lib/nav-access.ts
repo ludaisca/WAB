@@ -5,6 +5,8 @@
 // alcanzable para este rol?" sin duplicar las listas ni arriesgarse a que
 // diverjan de lo que proxy.ts realmente aplica.
 
+import { isArchivedRoute } from "@/lib/archived-features";
+
 export const PROTECTED = ["/dashboard", "/configuracion", "/whatsapp", "/usuarios", "/estadisticas", "/asistente-ia", "/reportes", "/crm-ejecutivos"];
 
 export const EXECUTIVE_BLOCKED = [
@@ -46,6 +48,8 @@ function matches(path: string, list: string[]): boolean {
  * responde "¿el rol que SÍ tiene sesión puede entrar aquí?".
  */
 export function canAccessRoute(role: string | undefined, path: string): boolean {
+  // Funciones archivadas (lib/archived-features.ts): nadie entra, ni el admin.
+  if (isArchivedRoute(path)) return false;
   if (role === "ejecutivo" && matches(path, EXECUTIVE_BLOCKED)) return false;
   if (role === "user" && matches(path, USER_BLOCKED)) return false;
   return true;

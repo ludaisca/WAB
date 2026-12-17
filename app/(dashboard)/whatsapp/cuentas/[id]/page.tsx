@@ -1,5 +1,6 @@
 "use client";
 
+import { ARCHIVED } from "@/lib/archived-features";
 import { useState, useEffect, useCallback } from "react";
 import { useSession } from "next-auth/react";
 import { useParams, useRouter } from "next/navigation";
@@ -532,7 +533,7 @@ export default function CuentaDetailPage() {
         </CardBody>
       </Card>
 
-      {isAdmin && (
+      {isAdmin && !ARCHIVED.asignacionChats && (
         <Card>
           <CardHeader>
             <CardTitle>Asignación y visibilidad de chats</CardTitle>

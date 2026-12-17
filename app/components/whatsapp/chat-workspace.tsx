@@ -36,6 +36,7 @@ import { Modal } from "@/app/components/ui/modal";
 import { useToast } from "@/app/components/ui/toast";
 import { ContactDrawer } from "@/app/components/whatsapp/contact-drawer";
 import { ChatAssigneePicker } from "@/app/components/whatsapp/chat-assignee-picker";
+import { ARCHIVED } from "@/lib/archived-features";
 import { ChatTagPicker } from "@/app/components/whatsapp/chat-tag-picker";
 import { LeadScoreBadge } from "@/app/components/whatsapp/lead-score-badge";
 import { ChatCostBadge } from "@/app/components/whatsapp/chat-cost-badge";
@@ -575,7 +576,7 @@ export function ChatWorkspace({
     const controller = new AbortController();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- never offer quick replies from a different account while its request is pending.
     setCannedResponses([]);
-    if (selectedChat?.accountId) {
+    if (selectedChat?.accountId && !ARCHIVED.respuestasRapidas) {
       chatJson<CannedResponseItem[]>(`/api/whatsapp/canned-responses?waAccountId=${selectedChat.accountId}`, { signal: controller.signal })
         .then((data) => { if (!controller.signal.aborted && Array.isArray(data)) setCannedResponses(data); })
         .catch((err) => { if (!controller.signal.aborted) console.warn("No se pudieron cargar las respuestas rápidas", err); });
@@ -956,7 +957,7 @@ export function ChatWorkspace({
                   <LeadScoreBadge key={`score-${selectedChat.id}`} chatId={selectedChat.id} />
                   <ChatCostBadge key={`cost-${selectedChat.id}`} chatId={selectedChat.id} />
                   <ChatPublicLinkButton key={`public-link-${selectedChat.id}`} chatId={selectedChat.id} />
-                  <ChatAssigneePicker
+                  {!ARCHIVED.asignacionChats && <ChatAssigneePicker
                     chatId={selectedChat.id}
                     assignedTo={selectedChat.assignedTo}
                     onAssigned={(assignee) =>
@@ -964,7 +965,7 @@ export function ChatWorkspace({
                         c.id === selectedChatId ? { ...c, assignedTo: assignee, assignedToId: assignee?.id ?? null } : c
                       ))
                     }
-                  />
+                  />}
                 </div>
               )}
             </div>

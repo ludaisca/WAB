@@ -1,5 +1,6 @@
 "use client";
 
+import { ARCHIVED } from "@/lib/archived-features";
 import { useState, useCallback } from "react";
 import { Modal } from "@/app/components/ui/modal";
 import { Button } from "@/app/components/ui/button";
@@ -148,18 +149,20 @@ export function UserFormModal({ open, onClose, onCreated }: Props) {
             )}
           </FormField>
         </div>
-        <FormField label="Máximo de chats abiertos" hint="Opcional — usado por la auto-asignación de chats. Vacío = sin límite.">
-          {(id) => (
-            <Input
-              id={id}
-              type="number"
-              min="1"
-              value={maxOpenChats}
-              onChange={(e) => setMaxOpenChats(e.target.value)}
-              placeholder="Sin límite"
-            />
-          )}
-        </FormField>
+        {!ARCHIVED.asignacionChats && (
+          <FormField label="Máximo de chats abiertos" hint="Opcional — usado por la auto-asignación de chats. Vacío = sin límite.">
+            {(id) => (
+              <Input
+                id={id}
+                type="number"
+                min="1"
+                value={maxOpenChats}
+                onChange={(e) => setMaxOpenChats(e.target.value)}
+                placeholder="Sin límite"
+              />
+            )}
+          </FormField>
+        )}
       </div>
     </Modal>
   );

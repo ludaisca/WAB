@@ -1,5 +1,6 @@
 "use client";
 
+import { ARCHIVED } from "@/lib/archived-features";
 import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 import {
@@ -83,10 +84,10 @@ export function DashboardShell({
             // (reportes .xlsx / dashboard en vivo; comparativa IA vs.
             // resultado real de otro CRM), así que se agrupan aquí en vez de
             // quedar mezclados con Usuarios/Backups/Configuración.
-            ...(isAdmin
+            ...(isAdmin && !ARCHIVED.reportes
               ? [{ href: "/reportes" as const, label: "Reportes", icon: FileSpreadsheet as React.ElementType }]
               : []),
-            ...(isAdmin
+            ...(isAdmin && !ARCHIVED.crmEjecutivos
               ? [{ href: "/crm-ejecutivos" as const, label: "CRM Ejecutivos", icon: Handshake as React.ElementType }]
               : []),
           ],
@@ -105,7 +106,7 @@ export function DashboardShell({
             { href: "/whatsapp/calificadores",  label: "Calificadores de Leads", icon: Target },
           ],
         },
-        ...(isAdmin
+        ...(isAdmin && !ARCHIVED.asistenteIa
           ? [{
               title: "Asistente",
               items: [{ href: "/asistente-ia" as const, label: "Asistente IA", icon: Sparkles as React.ElementType }],

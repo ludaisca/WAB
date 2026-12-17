@@ -29,6 +29,16 @@ When testing the app from a browser or `curl`, use this machine's own hostname (
 - Named volume `media_data` mounted at `/app/media` (in both compose files) stores downloaded WhatsApp media binaries. `MEDIA_ROOT` env var defaults to `/app/media`; helpers in `lib/whatsapp/media-store.ts` resolve paths thoroughfully. `media/.gitkeep` exists on host for git tracking.
 - Production `app` service uses `expose: 5000` (no fixed host port bind). Coolify's own proxy (Traefik) routes to it via the FQDN/domain configured in the Coolify UI. Do **not** add a hardcoded `ports:` mapping back to `docker-compose.yml` — a fixed host port causes `port is already allocated` failures on redeploy if a stale container from a previous deploy attempt (or another app) still holds that port on the server.
 
+## Funciones archivadas (2026-12-17)
+
+`lib/archived-features.ts` (`ARCHIVED`) apaga funciones que se construyeron pero no se usaban en producción: **Reportes**, **Asistente IA**, **CRM ejecutivos**, **Respuestas rápidas** y **Asignación de chats** (manual, automática, "ocultar chats sin campaña" y el máximo de chats por usuario). Están **archivadas, no borradas**: el código, los modelos de Prisma y los datos se quedan. Para reactivar una, ponla en `false` y despliega.
+
+- Las pantallas archivadas salen del menú y `canAccessRoute()` (`lib/nav-access.ts`) las redirige para **todos** los roles, admin incluido.
+- Al arrancar, `startWorkers()` quita de Redis el tick `agent-action-expiry` mientras el Asistente esté archivado. El tick de CRM ejecutivos ya estaba desactivado, y Reportes no tiene tick.
+- `autoAssignChat()` sale de inmediato, sin consultar la cuenta. El chat no pide respuestas rápidas, la ficha del contacto no cruza con el CRM externo y se ocultan el selector de asignado, la tarjeta de asignación de la cuenta y el campo "Máximo de chats abiertos".
+- **Las API siguen respondiendo** (todas son admin-only y nada de la UI las llama). Si se decide borrar alguna función, hacerlo en un cambio aparte; antes de quitar sus modelos de Prisma hay que considerar que `db push` sin datos perdidos aborta si las tablas tienen filas.
+- Las secciones de este documento sobre esas funciones describen cómo funcionan si se reactivan.
+
 ## Architecture: roles
 
 Three roles with different UIs and access:

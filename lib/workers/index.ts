@@ -13,6 +13,7 @@ import { processLeadRecoveryTick } from "./lead-recovery-worker";
 import { processSheetsSyncTick, processSheetsExportJob } from "./sheets-sync-worker";
 import { processLeadSheetImportTick } from "./lead-sheet-worker";
 import { processTemplateSyncTick } from "./template-sync-worker";
+import { ARCHIVED } from "@/lib/archived-features";
 import { processAgentActionExpiryTick } from "./agent-action-expiry-worker";
 import { processSystemDiagnosticsTick } from "./system-diagnostics-worker";
 import { processCrmEjecutivosSyncTick } from "./crm-ejecutivos-sync-worker";
@@ -313,13 +314,22 @@ export function startWorkers() {
 
   // Las AgentAction CONFIRM expiran a las 24h de propuestas (ver orchestrator.ts) —
   // 15 min de resolución es de sobra, ninguna acción queda "viva" mucho más de eso.
-  agentActionExpiryQueue
-    .add(
-      "tick",
-      {},
-      { jobId: "agent-action-expiry-tick", repeat: { pattern: "*/15 * * * *", tz: MEXICO_CITY_TZ } }
-    )
-    .catch((err) => console.error("[workers] No se pudo programar agent-action-expiry:", err));
+  // Asistente IA archivado (lib/archived-features.ts): se quita el tick que
+  // quedó guardado en Redis; un `repeat` sobrevive aunque el código ya no lo agregue.
+  if (ARCHIVED.asistenteIa) {
+    agentActionExpiryQueue
+      .getRepeatableJobs()
+      .then((jobs) => Promise.all(jobs.map((j) => agentActionExpiryQueue.removeRepeatableByKey(j.key))))
+      .catch((err) => console.error("[workers] No se pudo quitar agent-action-expiry:", err));
+  } else {
+    agentActionExpiryQueue
+      .add(
+        "tick",
+        {},
+        { jobId: "agent-action-expiry-tick", repeat: { pattern: "*/15 * * * *", tz: MEXICO_CITY_TZ } }
+      )
+      .catch((err) => console.error("[workers] No se pudo programar agent-action-expiry:", err));
+  }
 
   // El barrido reconstruye estado estructural (campañas atascadas, cuentas en
   // error, plantillas rechazadas, etc.), no eventos que cambien segundo a

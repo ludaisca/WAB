@@ -1,5 +1,6 @@
 "use client";
 
+import { ARCHIVED } from "@/lib/archived-features";
 import { useState, useEffect, useCallback } from "react";
 import { useSession } from "next-auth/react";
 import { Plus, Copy, Handshake } from "lucide-react";
@@ -120,7 +121,8 @@ export function ContactRecord({
   const [externalProspects, setExternalProspects] = useState<ExternalProspectMatch[]>([]);
 
   const fetchExternalProspects = useCallback(async () => {
-    if (!isAdmin) return;
+    // CRM ejecutivos archivado (lib/archived-features.ts): no se muestra su cruce.
+    if (!isAdmin || ARCHIVED.crmEjecutivos) return;
     try {
       const res = await fetch(`/api/whatsapp/contacts/${contactId}/external-prospects`);
       const data = await res.json();
