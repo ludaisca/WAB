@@ -17,6 +17,8 @@ import { ensurePublicChatToken, publicChatUrl } from "@/lib/whatsapp/chat-public
 import { fetchChatAttributions } from "@/lib/whatsapp/chat-attribution";
 import { ColiblyError, colibly } from "./client";
 import {
+  BALANCE_DAYS,
+  BALANCE_NAME,
   LABEL_TEXT,
   MESSAGE_TEXT_MAX,
   TEXT_VARIABLES,
@@ -26,6 +28,9 @@ import {
   mentionNumber,
   parseExecutives,
   activeExecutives,
+  balanceCandidates,
+  parseFallbackMode,
+  pickBalanced,
   type Executive,
   sanitizeTemplateParam,
   toColiblyPhone,
@@ -212,6 +217,10 @@ export interface Destination {
   conversationName: string | null;
   /** No coincide con ninguna regla y el envío no manda "todo lo demás". */
   skip?: boolean;
+  /** No coincide con ninguna regla y va por reparto parejo: falta resolverlo con balancedDestination(). */
+  balance?: boolean;
+  /** Ejecutivo ya elegido por el reparto parejo (null = nadie activo). Sin definir = el del turno. */
+  executive?: Executive | null;
 }
 
 /** Grupo al que va un lead: el de la regla que coincide o, si ninguna, el del envío. */
@@ -222,16 +231,53 @@ export function destinationFor(
 ): Destination {
   const route = usesRoutes(integration) ? matchRoute(routes, lead) : null;
   if (route) return { route, conversationId: route.conversationId, conversationName: route.conversationName };
-  if (usesRoutes(integration) && integration.fallbackMode === "skip" && routes.length > 0) {
-    return { route: null, conversationId: null, conversationName: null, skip: true };
+  const fallback = parseFallbackMode(integration.fallbackMode);
+  if (usesRoutes(integration) && fallback !== "send" && routes.length > 0) {
+    return { route: null, conversationId: null, conversationName: null, ...(fallback === "skip" ? { skip: true } : { balance: true }) };
   }
   return usesRoutes(integration)
     ? { route: null, conversationId: integration.conversationId, conversationName: integration.conversationName }
     : { route: null, conversationId: null, conversationName: null };
 }
 
-/** Ejecutivo en turno del destino (regla o envío). `peek` no avanza el turno. */
-export function executiveFor(integration: ColiblyIntegration, dest: Destination, peek = false): Promise<Executive | null> {
+/**
+ * Destino de un lead por reparto parejo: el ejecutivo activo de las reglas con
+ * menos leads en los últimos BALANCE_DAYS días (cuentan todos los que recibió,
+ * también los de campaña), en el grupo de su regla. No mueve el turno de la
+ * regla. Las fallas cuentan: si no, una racha de errores de Colibly le
+ * asignaría todos los leads a la misma persona.
+ */
+export async function balancedDestination(integration: ColiblyIntegration, routes: ColiblyRoute[]): Promise<Destination> {
+  const candidates = balanceCandidates(routes);
+  const rows = candidates.length
+    ? await prisma.coliblyLeadPush.groupBy({
+        by: ["executivePhone"],
+        where: {
+          integrationId: integration.id,
+          executivePhone: { in: candidates.map((c) => c.executive.phone) },
+          status: { not: "SKIPPED" },
+          createdAt: { gte: new Date(Date.now() - BALANCE_DAYS * 86_400_000) },
+        },
+        _count: { _all: true },
+        _max: { createdAt: true },
+      })
+    : [];
+  const loads = new Map(rows.map((r) => [r.executivePhone ?? "", { count: r._count._all, lastAt: r._max.createdAt?.getTime() ?? 0 }]));
+  const pick = pickBalanced(candidates, loads);
+  // Todos en pausa: se manda sin arrobar a nadie, como en las reglas.
+  const target = pick?.route ?? (integration.conversationId ? integration : routes[0]);
+  return {
+    route: null,
+    conversationId: target?.conversationId ?? null,
+    conversationName: target?.conversationName ?? null,
+    balance: true,
+    executive: pick?.executive ?? null,
+  };
+}
+
+/** Ejecutivo del destino: el del reparto parejo o el que sigue en turno (regla o envío). `peek` no avanza el turno. */
+export async function executiveFor(integration: ColiblyIntegration, dest: Destination, peek = false): Promise<Executive | null> {
+  if (dest.executive !== undefined) return dest.executive;
   return dest.route ? nextRouteExecutive(dest.route, peek) : nextExecutive(integration, peek);
 }
 
@@ -266,8 +312,8 @@ export function configProblem(integration: ColiblyIntegration): string | null {
   if (isQrChannel(integration.channelKind)) {
     if (!integration.messageText?.trim()) return "Falta el texto del mensaje";
     if (integration.recipientMode === "fixed") return "Un número por QR no puede escribirle primero a un teléfono: elige un grupo o chat existente";
-    // Con "no se mandan" los que no cumplen ninguna regla, el grupo del envío no se usa.
-    if (integration.recipientMode === "conversation" && !integration.conversationId && integration.fallbackMode !== "skip") {
+    // Con "no se mandan" o "reparto parejo", el grupo del envío no se usa.
+    if (integration.recipientMode === "conversation" && !integration.conversationId && parseFallbackMode(integration.fallbackMode) === "send") {
       return "Falta elegir el grupo para los leads que no cumplen ninguna regla";
     }
   } else {
@@ -486,11 +532,12 @@ export async function runColiblyIntegration(integration: ColiblyIntegration): Pr
       if (seen.has(ls.chatId)) continue; // un chat puede tener varios calificadores
       seen.add(ls.chatId);
       const lead = { ...buildLeadData(ls), campaignName: attributions.get(ls.chatId)?.name ?? "" };
-      const dest = destinationFor(integration, routes, {
+      let dest = destinationFor(integration, routes, {
         campaignName: lead.campaignName,
         accountId: ls.chat.accountId,
         detected: detectedTextOf(ls.details),
       });
+      if (dest.balance) dest = await balancedDestination(integration, routes);
 
       // No coincide con ninguna regla: se registra como omitido (sin llamar a
       // Colibly ni gastar turno) para que no vuelva a evaluarse cada corrida.
@@ -528,7 +575,7 @@ export async function runColiblyIntegration(integration: ColiblyIntegration): Pr
             phone: lead.phone,
             campaignName: lead.campaignName || null,
             routeId: dest.route?.id ?? null,
-            routeName: dest.route?.name ?? null,
+            routeName: dest.route?.name ?? (dest.balance ? BALANCE_NAME : null),
             conversationId: dest.conversationId,
             conversationName: dest.conversationName,
           },

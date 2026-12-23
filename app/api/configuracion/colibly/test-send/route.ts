@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/crypto";
 import { rateLimit } from "@/lib/rate-limit";
 import {
+  balancedDestination,
   buildLeadData,
   destinationFor,
   executiveFor,
@@ -45,8 +46,10 @@ async function handlePOST(req: Request) {
     const override: { phone?: string; conversationId?: string } = {};
     if (qr) {
       const conversationId = body.conversationId?.trim() || integration.conversationId;
-      if (!conversationId) return NextResponse.json({ error: "Elige el grupo o chat de prueba" }, { status: 400 });
-      override.conversationId = conversationId;
+      if (!conversationId && integration.fallbackMode !== "balance") {
+        return NextResponse.json({ error: "Elige el grupo o chat de prueba" }, { status: 400 });
+      }
+      if (conversationId) override.conversationId = conversationId;
     } else {
       const digits = (body.phone ?? "").replace(/\D/g, "");
       if (digits.length < 10) return NextResponse.json({ error: "Captura un número de 10 dígitos" }, { status: 400 });
@@ -84,7 +87,9 @@ async function handlePOST(req: Request) {
     const dest = body.routeId
       ? targetRoute
         ? { route: targetRoute, conversationId: targetRoute.conversationId, conversationName: targetRoute.conversationName }
-        : { route: null, conversationId: integration.conversationId, conversationName: integration.conversationName }
+        : integration.fallbackMode === "balance" && routes.length
+          ? await balancedDestination(integration, routes)
+          : { route: null, conversationId: integration.conversationId, conversationName: integration.conversationName }
       : pick.dest;
     if (qr && body.routeId && dest.conversationId) override.conversationId = dest.conversationId;
 

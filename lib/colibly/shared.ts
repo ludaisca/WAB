@@ -149,7 +149,16 @@ export function sanitizeTemplateParam(value: string): string {
 
 export const MAX_ROUTES = 20;
 
-export type FallbackMode = "send" | "skip";
+/**
+ * Qué pasa con los leads que no cumplen ninguna regla: "send" = al grupo del
+ * envío, "skip" = no se mandan, "balance" = al ejecutivo de las reglas que
+ * menos leads lleva (y a su grupo).
+ */
+export type FallbackMode = "send" | "skip" | "balance";
+
+export function parseFallbackMode(value: unknown): FallbackMode {
+  return value === "skip" || value === "balance" ? value : "send";
+}
 export const MAX_ROUTE_WORDS = 30;
 
 export interface RouteRule {
@@ -212,6 +221,56 @@ export function matchRoute<R extends RouteRule>(
         r.accountIds.includes(lead.accountId),
     ) ?? null
   );
+}
+
+// ── Reparto parejo por persona ("balance") ──────────────────────────────────
+
+/**
+ * Días hacia atrás que cuentan para saber quién lleva menos leads. Acotado a
+ * propósito: quien vuelve de una pausa larga no recibe todo hasta emparejar
+ * lo acumulado desde siempre.
+ */
+export const BALANCE_DAYS = 7;
+/** Nombre con el que queda en el historial (ColiblyLeadPush.routeName). */
+export const BALANCE_NAME = "Reparto parejo";
+
+export interface BalanceCandidate<R> {
+  route: R;
+  executive: Executive;
+}
+
+/** Ejecutivos activos de todas las reglas, en orden. Quien está en dos reglas cuenta una vez, en la primera. */
+export function balanceCandidates<R extends { executives?: unknown }>(routes: R[]): BalanceCandidate<R>[] {
+  const seen = new Set<string>();
+  const out: BalanceCandidate<R>[] = [];
+  for (const route of routes) {
+    for (const executive of activeExecutives(parseExecutives(route.executives))) {
+      if (seen.has(executive.phone)) continue;
+      seen.add(executive.phone);
+      out.push({ route, executive });
+    }
+  }
+  return out;
+}
+
+/**
+ * Al que menos leads lleva; si empatan, al que lleva más tiempo sin recibir;
+ * si siguen empatados, el primero en el orden de las reglas.
+ */
+export function pickBalanced<R>(
+  candidates: BalanceCandidate<R>[],
+  loads: Map<string, { count: number; lastAt: number }>,
+): BalanceCandidate<R> | null {
+  let best: BalanceCandidate<R> | null = null;
+  let bestLoad = { count: Infinity, lastAt: Infinity };
+  for (const c of candidates) {
+    const load = loads.get(c.executive.phone) ?? { count: 0, lastAt: 0 };
+    if (load.count < bestLoad.count || (load.count === bestLoad.count && load.lastAt < bestLoad.lastAt)) {
+      best = c;
+      bestLoad = load;
+    }
+  }
+  return best;
 }
 
 /** "oport, clientes  VET" → ["oport", "clientes", "vet"]. Solo letras y números, como las palabras del nombre. */

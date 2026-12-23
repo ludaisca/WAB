@@ -5,7 +5,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { decrypt } from "@/lib/crypto";
 import { ColiblyError } from "./client";
-import { parseExecutives } from "./shared";
+import { parseExecutives, parseFallbackMode } from "./shared";
 
 export const MASK = "••••••••";
 
@@ -61,7 +61,7 @@ export function serializeIntegration(i: ColiblyIntegration | null, routes: Colib
     includeExisting: i.includeExisting,
     lastRunAt: i.lastRunAt?.toISOString() ?? null,
     lastError: i.lastError,
-    fallbackMode: i.fallbackMode === "skip" ? "skip" : "send",
+    fallbackMode: parseFallbackMode(i.fallbackMode),
     configVersion: i.configVersion,
     routes: routes.map(serializeRoute),
   };

@@ -166,7 +166,7 @@ const patchSchema = z.object({
   messageText: z.string().max(MESSAGE_TEXT_MAX).nullable().optional(),
   executives: executivesSchema.optional(),
   routes: z.array(routeSchema).max(MAX_ROUTES).optional(),
-  fallbackMode: z.enum(["send", "skip"]).optional(),
+  fallbackMode: z.enum(["send", "skip", "balance"]).optional(),
   templateName: z.string().max(512).nullable().optional(),
   templateLanguage: z.string().max(15).nullable().optional(),
   templateValues: z
@@ -261,6 +261,9 @@ async function handlePATCH(req: Request) {
         });
       }
     }
+
+    // Sin reglas no hay entre quién repartir: todo va al grupo del envío.
+    if (routes?.length === 0 && (body.fallbackMode ?? current?.fallbackMode) === "balance") data.fallbackMode = "send";
 
     if (body.accountIds !== undefined) {
       if (body.accountIds.some((id) => !own.has(id))) return NextResponse.json({ error: "Cuenta inválida" }, { status: 400 });

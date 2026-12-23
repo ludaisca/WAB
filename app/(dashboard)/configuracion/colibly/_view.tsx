@@ -27,6 +27,7 @@ import { Modal } from "@/app/components/ui/modal";
 import { ConfirmDialog } from "@/app/components/ui/confirm-dialog";
 import { formatDateTime } from "@/lib/timezone";
 import {
+  BALANCE_DAYS,
   COLIBLY_LABELS,
   LABEL_TEXT,
   DEFAULT_MESSAGE_TEXT,
@@ -38,9 +39,12 @@ import {
   MAX_EXECUTIVES,
   MAX_ROUTES,
   activeExecutives,
+  balanceCandidates,
   isQrChannel,
+  parseFallbackMode,
   parseRouteWords,
   type Executive,
+  type FallbackMode,
   type RecipientMode,
   type TemplateValues,
   type ValueSource,
@@ -101,7 +105,7 @@ interface Integration {
   includeExisting: boolean;
   lastRunAt: string | null;
   lastError: string | null;
-  fallbackMode: "send" | "skip";
+  fallbackMode: FallbackMode;
   configVersion: number;
   routes: RouteForm[];
 }
@@ -474,6 +478,8 @@ export function ColiblyView() {
   const set = <K extends keyof Integration>(key: K, value: Integration[K]) => setForm((f) => ({ ...f, [key]: value }));
   // Reglas de reparto: solo números por QR que mandan a un grupo o chat fijo.
   const routing = qr && form.recipientMode === "conversation";
+  // Quiénes entran al reparto parejo de los leads que no cumplen ninguna regla.
+  const balanced = balanceCandidates(form.routes);
 
   function setRoute(index: number, patch: Partial<RouteForm>) {
     setForm((f) => ({ ...f, routes: f.routes.map((r, i) => (i === index ? { ...r, ...patch } : r)) }));
@@ -1533,15 +1539,44 @@ export function ColiblyView() {
                           aria-describedby={describedBy}
                           value={form.fallbackMode}
                           onChange={(e) => {
-                            set("fallbackMode", e.target.value === "skip" ? "skip" : "send");
+                            set("fallbackMode", parseFallbackMode(e.target.value));
                             setPreview(null);
                           }}
                         >
                           <option value="skip">No se mandan</option>
                           <option value="send">Se mandan a un grupo</option>
+                          <option value="balance">Se reparten parejo entre los ejecutivos de las reglas</option>
                         </Select>
                       )}
                     </FormField>
+                  )}
+                  {form.routes.length > 0 && form.fallbackMode === "balance" && (
+                    <>
+                      <p className="text-sm text-muted-darker">
+                        Cada lead va a quien menos leads recibió en los últimos {BALANCE_DAYS} días, contando también los de
+                        campaña, y se manda al grupo de su regla. Si empatan, le toca a quien lleva más tiempo sin recibir.
+                      </p>
+                      {balanced.length > 0 ? (
+                        <p className="text-sm text-foreground">
+                          Participan {balanced.length}: {balanced.map((c) => c.executive.name || c.executive.phone).join(", ")}.
+                        </p>
+                      ) : (
+                        <Banner tone="warning">
+                          Ninguna regla tiene ejecutivos activos: estos leads se mandarían sin arrobar a nadie.
+                        </Banner>
+                      )}
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon={Send}
+                        onClick={() => void testRoute("fallback")}
+                        loading={testingRoute === "fallback"}
+                        disabled={busy}
+                        title="Guarda y manda un mensaje de prueba al grupo de quien sigue"
+                      >
+                        Probar este reparto
+                      </Button>
+                    </>
                   )}
                   {(form.routes.length === 0 || form.fallbackMode === "send") && (
                     <>
@@ -1601,7 +1636,13 @@ export function ColiblyView() {
                           <div key={it.routeIndex} className="p-3 space-y-1">
                             <div className="flex flex-wrap items-baseline justify-between gap-2">
                               <p className="font-medium text-foreground">
-                                {route ? route.name || `Regla ${it.routeIndex + 1}` : form.fallbackMode === "skip" && form.routes.length ? "No cumplen ninguna regla: no se mandan" : "No cumplen ninguna regla"}
+                                {route
+                                  ? route.name || `Regla ${it.routeIndex + 1}`
+                                  : form.fallbackMode === "skip" && form.routes.length
+                                    ? "No cumplen ninguna regla: no se mandan"
+                                    : form.fallbackMode === "balance" && form.routes.length
+                                      ? "No cumplen ninguna regla: se reparten parejo"
+                                      : "No cumplen ninguna regla"}
                                 {group && (route || form.fallbackMode === "send") && <span className="text-muted-darker font-normal"> → {group}</span>}
                               </p>
                               <span className="font-mono text-foreground">{it.count}</span>

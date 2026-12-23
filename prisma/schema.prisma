@@ -1404,7 +1404,8 @@ model ColiblyIntegration {
   // coincide; si ninguna, al grupo y ejecutivos de arriba ("todo lo demás").
   routes           ColiblyRoute[]
   // Leads que no coinciden con ninguna regla: "send" = al grupo de arriba;
-  // "skip" = no se mandan (quedan en el historial como SKIPPED).
+  // "skip" = no se mandan (quedan en el historial como SKIPPED); "balance" = al
+  // ejecutivo activo de las reglas con menos leads en los últimos días, en su grupo.
   fallbackMode     String             @default("send")
 
   @@index([userId])
