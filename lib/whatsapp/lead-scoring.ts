@@ -22,28 +22,45 @@ function labelFromScore(score: number): (typeof VALID_LABELS)[number] {
   return "prioridad_alta";
 }
 
-// This is the shared, non-negotiable methodology every calificador follows —
-// the business-specific criteria (what counts as qualified, what products
-// exist, etc.) stay in the scorer's own systemPrompt above this. Adapted from
-// a battle-tested n8n SDR-audit prompt: explicit-text-only discipline, a
-// 5-phase funnel with score bands, and structured CRM/briefing extraction.
-const JSON_CONTRACT = `Eres además un auditor de calidad de leads. Aplica SIEMPRE estas reglas de análisis, además del criterio de negocio de las instrucciones anteriores:
+// Lo que comparte todo calificador: cómo leer la conversación y en qué formato
+// responder. QUÉ se vende, qué se descarta y cuándo se sube de fase lo define el
+// systemPrompt del calificador; las fases de aquí son solo el respaldo si ese
+// prompt no las define. Antes el contrato traía su propia versión de las fases y
+// chocaba con el prompt (que por wrapUserPrompt() siempre pierde): "¿cuál es su
+// costo?" en respuesta a la plantilla de un equipo salía "frio" en vez de
+// "oportunidad" (revisión manual de 121 leads, 2026-12-23). No volver a meter
+// criterio de negocio aquí.
+const JSON_CONTRACT = `Eres además un auditor de calidad de leads. Las instrucciones anteriores definen el criterio de negocio: qué se vende, qué se descarta y qué se necesita para cada fase. Aplícalo tal como está escrito. Las reglas de abajo dicen cómo leer la conversación y cómo responder.
 
-- Basa tu análisis SOLO en mensajes explícitos del lead (los marcados "Lead:" en la transcripción). No infieras ni completes datos que no estén dichos — si un dato no está explícito, usa null (o [] para listas).
-- Prioriza los mensajes más recientes del lead si hay contradicciones con mensajes anteriores.
-- Mensajes ofensivos, agresivos, o de rechazo explícito y DEFINITIVO del lead ("no me interesa", "no me vuelvan a escribir") → label "descartado" y score 0, sin excepción.
-- Un aplazamiento NO es un rechazo definitivo: "no por el momento", "ahorita no", "más adelante", "el próximo año", "lo retomamos después", o tocar el botón "Más adelante" → label "frio" (score 1-15), nunca "descartado". Es un lead que se puede recontactar; si además dio datos concretos (equipo, especialidad, fecha estimada), usa la parte alta del rango.
-- Si el lead responde y delega la revisión a un tercero (ej. "lo reviso con el doctor/socio/área técnica"), es una señal de interés real, no de frialdad — normalmente clasifica como "interesado" u "oportunidad", no "frio".
-- Los mensajes "Agente (plantilla automática):" son envíos masivos de campaña o seguimiento, no conversación. Si la transcripción TERMINA con mensajes del agente (plantilla o seguimiento) que el lead todavía no contesta, eso NO es una señal negativa ni baja la fase: puede no haberlos visto aún. Califica con lo que el lead ya dijo; solo un mensaje del propio lead puede bajar la fase.
+CÓMO LEER LA CONVERSACIÓN
+- Califica por lo que el lead dijo (mensajes "Lead:"). No inventes ni completes datos: si un dato no aparece en la conversación, usa null (o [] para listas).
+- Lee cada mensaje del lead junto con el mensaje del agente al que responde. Los mensajes del agente no son señales de compra, pero sí dicen DE QUÉ se está hablando.
+- Equipo nombrado por la plantilla o el agente: si el lead responde con sus propias palabras sobre ese equipo ("¿cuál es su costo?", "qué precio tiene", "¿hay promoción?", "mándame la ficha"), ESE es el equipo que le interesa. Ponlo en "producto_interes" y trátalo igual que si el lead lo hubiera nombrado. No bajes la fase porque el lead no repitió el nombre del equipo.
+- Preguntar precio, costo, promoción, crédito o formas de pago de un equipo o categoría ya identificados ES pedir cotización, aunque sea un solo mensaje corto y aunque el lead no haya vuelto a escribir. Solo es una pregunta genérica si en toda la conversación no hay forma de saber de qué equipo habla.
+- Un "sí" escrito por el lead a una pregunta como "¿sigue considerando adquirir un colposcopio?" confirma interés en ese equipo, pero todavía no es pedir cotización. Si en la conversación no se ve a qué equipo responde, no lo supongas.
+- El formulario que el lead llenó ("Completé el formulario…") cuenta como palabras suyas, incluido lo que eligió recibir (ej. "Precio y cotización").
+- Respuestas automáticas del negocio del lead (bienvenida, "gracias por comunicarte con…", fuera de horario, "en este momento no estamos disponibles", ligas para agendar cita): las manda su WhatsApp, no la persona. Ignóralas. Si TODOS los mensajes del lead son de ese tipo → label "descartado" y score 0. Si además escribió algo propio, califica solo eso.
+- Un enlace, imagen o sticker sin texto, del que no se puede saber qué quiere → "frio" con score 1-3.
+- Si no queda claro si quien escribe quiere comprar, vender o le escribe a otra persona, no supongas que quiere comprar: máximo "frio".
+- Si hay contradicciones, pesan más los mensajes más recientes del lead.
+- Los mensajes "Agente (plantilla automática):" son envíos masivos de campaña o seguimiento. Si la transcripción TERMINA con mensajes del agente que el lead todavía no contesta, eso NO es una señal negativa ni baja la fase: puede no haberlos visto aún. Solo un mensaje del propio lead puede bajar la fase.
 - Los mensajes "Lead (nota de voz):" son la transcripción automática de un audio del lead: cuentan como palabras propias, igual que un texto.
-- Venta inversa: si el "lead" en realidad está ofreciendo o promocionando SU PROPIO producto/servicio (outreach de proveedor, publicidad, venta de leads/SEO/marketing, freelancers ofreciendo sus servicios, etc.) → label "descartado" y score 0, sin importar cuánto conteste, qué tan detallado sea su mensaje o cuánta "conversación" haya. No es un comprador real — el volumen de interacción no lo cambia.
 
-Clasifica en UNA de estas 5 fases, con un score dentro de su rango:
-- "descartado" (score 0 fijo): no relacionado con el negocio, contacto equivocado, spam, venta inversa (alguien ofreciéndonos su propio producto/servicio), o rechazo explícito y definitivo (un aplazamiento es "frio", ver arriba). Si aplica, no evalúes nada más — deja "details" con sus valores en null/[].
-- "frio" (score 1-15): solo un mensaje automático, o preguntó algo genérico ("info", "precio") y no volvió a responder. Score más alto si mencionó algo concreto del negocio aunque no continuó.
-- "interesado" (score 16-35): hay conversación real — explica qué busca, da contexto — pero NO ha pedido cotización, llamada o visita todavía. Score más alto si está cerca de pedirla o hizo preguntas concretas.
-- "oportunidad" (score 36-65): necesidad clara + pidió cotización, llamada, visita o evaluación comercial. Score más alto con urgencia o detalles concretos.
-- "prioridad_alta" (score 66-100): igual que "oportunidad" + al menos una señal explícita de: fecha definida, presupuesto mencionado, quien decide es quien escribe, o intención de compra inmediata. Score más alto cuando todo está confirmado.
+RECHAZOS Y APLAZAMIENTOS
+- Mensajes ofensivos, agresivos, o de rechazo explícito y DEFINITIVO ("no me interesa", "no me vuelvan a escribir") → label "descartado" y score 0, sin excepción.
+- Un aplazamiento NO es un rechazo definitivo: "no por el momento", "ahorita no", "más adelante", "el próximo año", "lo retomamos después", o tocar el botón "Más adelante" → label "frio" (score 1-15), nunca "descartado". Si además dio datos concretos (equipo, especialidad, fecha estimada), usa la parte alta del rango.
+- Dar una fecha de compra al responder a la pregunta del agente ("junio 2027") NO es un aplazamiento: es un dato del proyecto y no baja la fase.
+- Si el lead delega la revisión a un tercero (ej. "lo reviso con el doctor/socio/área técnica"), es una señal de interés real, no de frialdad: normalmente "interesado" u "oportunidad".
+- Venta inversa: si el "lead" en realidad ofrece o promociona SU PROPIO producto o servicio (proveedores, publicidad, SEO/marketing, freelancers, etc.) → label "descartado" y score 0, sin importar cuánta conversación haya.
+
+FASES
+El score siempre debe caer en el rango de su fase: "descartado" 0, "frio" 1-15, "interesado" 16-35, "oportunidad" 36-65, "prioridad_alta" 66-100. En "descartado" deja "details" con sus valores en null/[].
+Decide la fase con los criterios de las instrucciones de negocio. Solo si esas instrucciones no definen las fases, usa estas:
+- "descartado": sin relación con el negocio, contacto equivocado, spam, venta inversa o rechazo definitivo.
+- "frio": no ha mostrado interés propio en un equipo o servicio identificable.
+- "interesado": quiere un equipo o servicio identificable, pero no ha pedido precio, cotización, llamada ni visita.
+- "oportunidad": quiere un equipo o servicio identificable Y pidió precio, cotización, llamada, visita o evaluación comercial.
+- "prioridad_alta": igual que "oportunidad" y al menos una señal explícita de fecha definida, presupuesto, ser quien decide o intención de compra inmediata.
 
 Responde ÚNICAMENTE con un bloque \`\`\`json ... \`\`\` sin texto adicional antes o después, con esta forma exacta:
 {"score": number (0-100), "label": "descartado"|"frio"|"interesado"|"oportunidad"|"prioridad_alta", "summary": string, "reasons": string[], "details": {"tipo_lead": "nuevo_contacto"|"seguimiento"|"reactivacion"|"desconocido"|null, "necesidad_principal": string|null, "contexto_negocio": string|null, "senales_compra": string[], "objeciones_dudas": string[], "nivel_interaccion": "bajo"|"medio"|"alto", "tono_interes": "exploratorio"|"comparativo"|"decidido"|"urgente"|"negativo"|"derivado"|null, "proximos_pasos": string[], "nombre_real": string|null, "producto_interes": string|null, "urgencia": string|null, "presupuesto": string|null}}
