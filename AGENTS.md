@@ -29,6 +29,10 @@ When testing the app from a browser or `curl`, use this machine's own hostname (
 - Named volume `media_data` mounted at `/app/media` (in both compose files) stores downloaded WhatsApp media binaries. `MEDIA_ROOT` env var defaults to `/app/media`; helpers in `lib/whatsapp/media-store.ts` resolve paths thoroughfully. `media/.gitkeep` exists on host for git tracking.
 - Production `app` service uses `expose: 5000` (no fixed host port bind). Coolify's own proxy (Traefik) routes to it via the FQDN/domain configured in the Coolify UI. Do **not** add a hardcoded `ports:` mapping back to `docker-compose.yml` — a fixed host port causes `port is already allocated` failures on redeploy if a stale container from a previous deploy attempt (or another app) still holds that port on the server.
 
+## Otra app en este repositorio: `remarketing/`
+
+`remarketing/` (2026-12-30) es un producto aparte: baja los datos comerciales de Limenka a su propia base para el remarketing automático. Tiene su propio contenedor, Postgres, subdominio y `package.json`; su documentación es `remarketing/README.md`. **No comparte código con WAB por decisión del usuario**: no importar de un lado al otro ni cruzar sus contactos con los de WAB. Está excluida de `tsconfig.json`, `eslint.config.mjs` y `.dockerignore` de WAB para que no afecte este build.
+
 ## Funciones archivadas (2026-12-17)
 
 `lib/archived-features.ts` (`ARCHIVED`) apaga funciones que se construyeron pero no se usaban en producción: **Reportes**, **Asistente IA**, **CRM ejecutivos**, **Respuestas rápidas** y **Asignación de chats** (manual, automática, "ocultar chats sin campaña" y el máximo de chats por usuario). Están **archivadas, no borradas**: el código, los modelos de Prisma y los datos se quedan. Para reactivar una, ponla en `false` y despliega.

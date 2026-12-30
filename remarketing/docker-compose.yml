@@ -1,0 +1,39 @@
+# Producción (Coolify). El dominio se configura en Coolify, apuntando al
+# puerto 4000 del servicio "remarketing". No publicar puertos fijos aquí.
+services:
+  remarketing:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      remarketing-bd:
+        condition: service_healthy
+    environment:
+      BD_URL: postgres://remarketing:${BD_CLAVE:?Falta BD_CLAVE}@remarketing-bd:5432/remarketing
+      CLAVE_CIFRADO: ${CLAVE_CIFRADO:?Falta CLAVE_CIFRADO}
+      ADMIN_USUARIO: ${ADMIN_USUARIO:?Falta ADMIN_USUARIO}
+      ADMIN_CLAVE: ${ADMIN_CLAVE:?Falta ADMIN_CLAVE}
+      LIMENKA_URL: ${LIMENKA_URL:-https://crmc.limenka360.com}
+      LIMENKA_SIMULTANEAS: ${LIMENKA_SIMULTANEAS:-4}
+    expose:
+      - "4000"
+    mem_limit: 512m
+
+  remarketing-bd:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: remarketing
+      POSTGRES_PASSWORD: ${BD_CLAVE:?Falta BD_CLAVE}
+      POSTGRES_DB: remarketing
+    volumes:
+      - remarketing_bd:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U remarketing -d remarketing"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    mem_limit: 1g
+
+volumes:
+  remarketing_bd:

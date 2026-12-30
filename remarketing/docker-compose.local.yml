@@ -1,0 +1,8 @@
+# Solo para probar en una máquina propia, sin HTTPS:
+#   docker compose -f docker-compose.yml -f docker-compose.local.yml up --build
+services:
+  remarketing:
+    environment:
+      COOKIE_SEGURA: "no"
+    ports:
+      - "127.0.0.1:17200:4000" # nunca en todas las interfaces: aquí hay datos personales
